@@ -247,22 +247,29 @@ apply to any future run, notebook or script.
       Note: the review item says "near-homolog negatives"; the implemented lever
       is the sequence-local variant (trivially available). A true near-homolog
       variant (same OMA group, sequence-distant) is gated on the family map —
-      see P2-3 / `runs/oma_groups/ft2_train_half_oma_groups.tsv` (job running).
+      see P2-3 (SHELVED 2026-12-16: family map landed but is unusable for this
+      cohort; near-homolog negatives blocked by the same data reality).
 - [ ] **P2-3. Code-distinguishability objective.** Nothing in training rewards
       discrete codes separating homologs (only continuous z is trained; alphabet
       never decoded in-loop). Add a contrastive / family-aware term.
-      **SCOPE NOTE 2026-12-16 — NOT STARTED, gated on data.** Needs a family map:
-      OMA-group TSV build is running (`scripts/build_oma_group_map.py` →
-      `runs/oma_groups/ft2_train_half_oma_groups.tsv`, ~10,044 accessions via
-      pyoma; ETA ~4 h). Expected coverage is PARTIAL — TrEMBL `A0A*` accessions
-      are genuinely absent from the OMA May2026 release (verified: resolver
-      returns empty, not a bug); `load_oma_group_map` degrades gracefully
-      (missing/group-0 → singleton). Design options once coverage is known:
-      (a) batch contrastive term pulling same-group codes together, pushing
-      different-group codes apart (needs enough grouped pairs per batch — bs=8
-      may be too small; consider group-aware batching); (b) decode the alphabet
-      in-loop with a family-consistency auxiliary loss. Decision deferred until
-      the TSV lands and hit_rate/group sizes are in the summary JSON.
+      **SHELVED 2026-12-16 — mechanism built, data substrate can't support it.**
+      The loss shipped (`38dde26`: `src/losses/code_family.py`, flag-gated +
+      inert by default, 25/25 tests) but every grouping source fails for
+      `ft2_train_half`: OMA May2026 map = 10.8% hit rate (8,925/10,044
+      InvalidId — TrEMBL `A0A*` genuinely absent from the 2,983-genome server
+      DB), leaving ~9 usable groups (18 structs); AFDB clusters cover 97.8% but
+      the cohort is 100% cluster self-reps (diversity sampling) → zero
+      same-group pairs by construction; `structfams/` overlap 1/220; 25 eval
+      families overlap 0/3,034. Feasibility analyzer (`scripts/analyze_oma_groups.py`,
+      `efae1d4`) on the real map: 0/136 random bs=8 batches contain a same-group
+      pair → "NOT FEASIBLE at bs=8 with random batching; group-aware batching
+      required." The pull term would never fire → running it is a vacuous
+      experiment. User decision: forget the modification in this form. Code
+      stays dormant on dev (zero cost, flag off); revisit only if a grouping
+      source with real same-family co-occurrence exists, or with group-aware
+      batching (which also changes semantics: identity clusters are similarity-
+      based, not orthology-based like HOGs). Evidence:
+      `runs/oma_groups/*.summary.json`, `runs/ab_logs/`.
 - [ ] **P2-4. Structure-only quantizer run.** AA identity is concatenated before
       quantization (`encoder.py:416`), so retention measures compression fidelity by
       design. Run one structure-only variant to quantify what structure alone
