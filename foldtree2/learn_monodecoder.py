@@ -16,6 +16,7 @@ from foldtree2.src.training.grad_guard import guarded_optimizer_step
 from foldtree2.src.models import encoder as ecdr
 from foldtree2.src.losses.losses import recon_loss_diag, recon_loss_diag_with_regs, aa_reconstruction_loss, angles_reconstruction_loss, ss_reconstruction_loss, UncertaintyWeighting , batch_fape_loss, batch_lddt_loss, batch_delta_loss, quaternion_geodesic_loss, quaternion_angle_loss
 from foldtree2.src.models.mono_decoders import MultiMonoDecoder
+from foldtree2.src.models.d3_recovery import build_d3_modules, compute_d3_recovery_losses, D3Metrics
 from foldtree2.src.training.visualization import create_reconstruction_figure
 
 import os
@@ -464,6 +465,14 @@ parser.add_argument('--aa-blosum-temperature', type=float, default=3.0,
 					help='P2-1: temperature for the BLOSUM62 soft-target matrix (higher = flatter targets; default 3.0)')
 parser.add_argument('--aa-rarity-alpha', type=float, default=0.0,
 					help='P2-1: per-residue rarity weighting exponent for the AA loss (0.0 = off; higher up-weights rare/diagnostic residues)')
+parser.add_argument('--sidechain-recovery', action='store_true',
+					help='D3 Tier-1: auxiliary chi sin/cos + CB-direction recovery via SidechainRefiner on VQ latents (requires mk2-built data: chi/cbcoords/coords/R_true stores; default off = zero behaviour change)')
+parser.add_argument('--sidechain-weight', type=float, default=1.0,
+					help='D3 Tier-1: multiplier on the sidechain recovery loss (internal chi/cb/conf weights keep module defaults 1.0/1.0/0.1)')
+parser.add_argument('--bond-channel-recovery', action='store_true',
+					help='D3 Tier-2: auxiliary rare bond-class recovery (disulfide/pi-stacking) on contactPoints edges from residue latents + distance (requires mk2 12-channel edge_attr; default off = zero behaviour change)')
+parser.add_argument('--bond-channel-weight', type=float, default=1.0,
+					help='D3 Tier-2: multiplier on the bond-channel BCE (pos_weight auto-balanced per batch, capped)')
 parser.add_argument('--code-family-contrastive', action='store_true',
 					help='P2-3: family-aware (OMA-group) code-distinguishability loss on soft code usage; requires --oma-group-map; default off = zero behaviour change')
 parser.add_argument('--code-family-pull-weight', type=float, default=0.1,
@@ -1039,6 +1048,11 @@ else:
 	# Initialize decoder
 	decoder = MultiMonoDecoder( configs=mono_configs)
 
+# D3 Tier-1/2: flag-gated auxiliary recovery modules (inert when flags off)
+sidechain_refiner, bond_head, aux_recovery_params = build_d3_modules(args, device)
+d3_warn_state = {}
+d3_metrics = D3Metrics(bond_head.channel_names if bond_head is not None else None)
+
 # Move models to device
 encoder = encoder.to(device)
 decoder = decoder.to(device)
@@ -1134,6 +1148,11 @@ if args.optimizer_type == 'muon' and MUON_AVAILABLE:
 			lr=args.adamw_lr, betas=(0.9, 0.95), weight_decay=0.01),
 	]
 	
+	# D3: aux recovery modules ride the AdamW-style group (Muon targets 2D backbone weights)
+	if aux_recovery_params:
+		param_groups.append(dict(params=aux_recovery_params, use_muon=False,
+								lr=args.adamw_lr, betas=(0.9, 0.95), weight_decay=0.01))
+	
 	# Add uncertainty weighting parameters if enabled
 	if args.use_uncertainty_weighting:
 		param_groups.append(dict(params=uncertainy_weighting.parameters(), use_muon=False,
@@ -1155,7 +1174,7 @@ if args.optimizer_type == 'muon' and MUON_AVAILABLE:
 			print(f"Warning: Could not initialize process group for Muon: {e}")
 			print("Falling back to AdamW optimizer")
 			optimizer = torch.optim.AdamW(
-				list(encoder.parameters()) + list(decoder.parameters()), 
+				list(encoder.parameters()) + list(decoder.parameters()) + aux_recovery_params, 
 				lr=args.learning_rate, 
 				weight_decay=0.000001
 			)
@@ -1165,7 +1184,7 @@ if args.optimizer_type == 'muon' and MUON_AVAILABLE:
 elif args.optimizer_type == 'lion':
 	if not LION_AVAILABLE:
 		print("Lion optimizer not available, falling back to AdamW")
-		params = list(encoder.parameters()) + list(decoder.parameters())
+		params = list(encoder.parameters()) + list(decoder.parameters()) + aux_recovery_params
 		if args.use_uncertainty_weighting:
 			param_groups = [
 				{'params': params, 'lr': args.learning_rate},
@@ -1177,7 +1196,7 @@ elif args.optimizer_type == 'lion':
 	else:
 		print("Using Lion optimizer")
 		lion_betas = (args.lion_beta1, args.lion_beta2)
-		params = list(encoder.parameters()) + list(decoder.parameters())
+		params = list(encoder.parameters()) + list(decoder.parameters()) + aux_recovery_params
 		if args.use_uncertainty_weighting:
 			optimizer = Lion([
 				{'params': params, 'lr': args.lion_lr, 'betas': lion_betas, 'weight_decay': args.lion_weight_decay},
@@ -1187,7 +1206,7 @@ elif args.optimizer_type == 'lion':
 			optimizer = Lion(params, lr=args.lion_lr, betas=lion_betas, weight_decay=args.lion_weight_decay)
 else:
 	print("Using AdamW optimizer")
-	params = list(encoder.parameters()) + list(decoder.parameters())
+	params = list(encoder.parameters()) + list(decoder.parameters()) + aux_recovery_params
 	if args.use_uncertainty_weighting:
 		# Use separate parameter groups with different learning rates
 		param_groups = [
@@ -1827,6 +1846,7 @@ for epoch in range(args.epochs):
 	total_family_loss = 0
 	total_family_batches = 0
 	total_family_pairs_same = 0
+	d3_metrics.reset()  # D3: per-epoch accumulator reset
 	total_family_pairs_diff = 0
 
 	for batch_idx, data in enumerate(tqdm.tqdm(train_loader, desc=f"Epoch {epoch+1}/{args.epochs}")):
@@ -2228,6 +2248,14 @@ for epoch in range(args.epochs):
 			
 			loss = loss / args.gradient_accumulation_steps
 
+		# D3: flag-gated auxiliary recovery terms (inert when flags off).
+		# Fixed weights, bypasses UW by design; grad-accum scaled to match above.
+		sidechain_loss, bond_loss, d3_diag = compute_d3_recovery_losses(
+			args, data, z, out, edge_index, sidechain_refiner, bond_head, device, d3_warn_state)
+		if d3_diag['sidechain_active'] or d3_diag['bond_active']:
+			loss = loss + (sidechain_loss + bond_loss) / args.gradient_accumulation_steps
+			d3_metrics.update(d3_diag, float(bond_loss.item()) if d3_diag['bond_active'] else 0.0)
+
 		if not torch.isfinite(loss):
 			print(f"Skipping batch {batch_idx}: loss is non-finite")
 			optimizer.zero_grad(set_to_none=True)
@@ -2349,6 +2377,10 @@ for epoch in range(args.epochs):
 		  f"Logit Loss: {avg_logit_loss:.4f}, lDDT Loss: {avg_lddt_loss:.4f}, FAPE Loss: {avg_fape_loss:.4f}, Delta Loss: {avg_delta_loss:.4f}")
 	if args.code_family_contrastive:
 		print(f"  Train - Family Loss: {avg_family_loss:.4f} (same-group pairs: {total_family_pairs_same}, diff-group pairs: {total_family_pairs_diff})")
+	if args.sidechain_recovery or args.bond_channel_recovery:
+		_d3 = d3_metrics.averages()
+		_d3pos = ', '.join(f"{k.rsplit('_', 1)[-1]}: {int(v)}" for k, v in _d3.items() if k.startswith('d3/bond_pos_'))
+		print(f"  Train - D3 recovery ({_d3['d3/batches']} batches): chi {_d3['d3/chi_loss']:.4f}, cb {_d3['d3/cb_loss']:.4f}, conf {_d3['d3/chi_conf_loss']:.4f}, bond {_d3['d3/bond_loss']:.4f} [{_d3pos}; {_d3['d3/bond_edges']} edges]")
 	print(f"  Val   - AA Loss: {val_metrics['val/aa_loss']:.4f}, Edge Loss: {val_metrics['val/edge_loss']:.4f}, "
 		  f"VQ Loss: {val_metrics['val/vq_loss']:.4f}, FFT2 Loss: {val_metrics['val/fft2_loss']:.4f}")
 	print(f"  Val   - AA Accuracy: {val_metrics.get('val/aa_accuracy', 0.0):.4%}")
@@ -2376,6 +2408,9 @@ for epoch in range(args.epochs):
 	writer.add_scalar('Train/SS_Loss', avg_ss_loss, epoch)
 	writer.add_scalar('Train/Logit_Loss', avg_logit_loss, epoch)
 	writer.add_scalar('Train/Total_Loss', avg_total_loss, epoch)
+	if args.sidechain_recovery or args.bond_channel_recovery:
+		for _d3k, _d3v in d3_metrics.averages().items():
+			writer.add_scalar('Train/' + _d3k.replace('/', '_'), float(_d3v), epoch)
 	
 	# Log validation metrics
 	for metric_name, metric_value in val_metrics.items():

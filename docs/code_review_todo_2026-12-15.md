@@ -361,6 +361,81 @@ apply to any future run, notebook or script.
       (bond-type channels) = next training generation, invalidating 857-dim
       encoders by design.
 
+## D3 — decoder-side recovery of new mk2 signal (Tier 1 + Tier 2)
+
+Motivation: the empirical mk1<->mk2 converter diff showed mk2 carries new node
+stores absent from mk1 (`chi` (N,8) sin/cos chi1-4, `sc_centroid` (N,4),
+`cbcoords` (N,3), `q_true` (N,4)) plus 8 track scalars, and on the edge side
+dropped the `('res','hbond','res')` type in favour of a bond-type one-hot block
+inside a 12-channel edge_attr layout `[distance_or_weight, relation_onehot x5,
+bond_type_onehot x6 = peptide/contact/pi_stacking/ionic/disulfide/hbond]`. No
+new edge types. D3 asks whether VQ latents retain or can be trained to expose
+this chemistry: Tier 1 = chi/CB recovery (new packing signal), Tier 2 = rare
+bond-class recovery (disulfide/pi-stacking).
+
+**Circularity check (pre-implementation, 2026-12-16):**
+- Tier-1 CLEARED (true extraction): the encoder reads only `res.x` /
+  `positions` / `fourier1dr+di` / `AA` (encoder.py :85, :370-382, :524-525) —
+  never `chi`/`sc_centroid`/`cbcoords`/`q_true`. Recovering chi/CB from latents
+  is genuine signal extraction; nothing upstream saw it.
+- Tier-2 QUALIFIED (retention probe, not extraction): the encoder's XSA flavor
+  consumes `edge_attr` with `edge_dim=inferred_edge_dim` (learn_monodecoder
+  :1003-1012 — auto-adapts to the mk2 12-channel width, no config change
+  needed), so on mk2-built data the bond one-hot channels ARE an encoder
+  input. The bond head therefore measures whether VQ compression RETAINS bond
+  chemistry, not whether it recovers unseen signal. Accepted as a retention
+  probe; a `--structure-only-quantizer` ablation would isolate it further. On
+  legacy-built h5 (1-D scalar edge_attr) the term idles with a warn-once.
+- Tier 3 (track scalars) unchanged: probes only — tracks are encoder inputs in
+  865 mode; `q_true` redundant with quat_geo/quat_angle losses.
+
+**Implementation (flag-gated, 2026-12-16, dev):**
+- Tier-1 `--sidechain-recovery` (+ `--sidechain-weight`): revives the dormant
+  `SidechainRefiner` (src/models/sidechain_refiner.py, October snapshot was its
+  only mention — never wired) on VQ latents. GT: chi from the mk2 `chi` store —
+  mk2 fills absent torsions with (0,0), which are NOT observations, so the
+  AA-type mask is extended with a zero-norm GT check; cb_dir GT =
+  `R_true^T @ normalize(cbcoords - CA)` (CA->CB unit vector in the local
+  frame; Gly masked via `cb_mask`, mk2 stores a pseudo-CB there). Removed the
+  constructor's global side effects (`seed_everything(42)` + cudnn
+  determinism/benchmark) so flag-on runs stay comparable to F-2 apart from the
+  aux task; `predict_rotamers=False` (no rotamer GT in the dataset).
+- Tier-2 `--bond-channel-recovery` (+ `--bond-channel-weight`): new
+  `BondChannelHead` (src/models/bond_recovery.py) — pairwise MLP on
+  `[z_src, z_dst, distance]` over contactPoints edges -> disulfide +
+  pi_stacking logits; balanced BCE with per-batch auto `pos_weight` (capped
+  at 50) for rare-event imbalance. Targets: mk2 edge_attr cols 10 (disulfide)
+  / 8 (pi_stacking).
+- Wiring (learn_monodecoder.py): logic lives in new importable
+  `src/models/d3_recovery.py` (`build_d3_modules` / `compute_d3_recovery_losses`
+  / `D3Metrics`) because the trainer script executes argparse at import time
+  and is untestable directly. Aux params added to every optimizer branch
+  (Muon aux group / AdamW / Lion); merge-point loss addition is grad-accum
+  scaled; terms BYPASS uncertainty weighting by design (fixed-weight
+  diagnostic aux, no UW slot expansion); per-epoch metrics printed +
+  tensorboard (`Train/D3_*`). Validate/quick_validate intentionally NOT wired
+  (model selection stays invariant). Flag-off = zero behaviour change: no
+  module construction, zero tensors, no store access.
+- Tests: `tests/test_d3_recovery.py` 8/8 on CPU (flag-off inertness, finite +
+  differentiable losses, chi-mask slot semantics, warn-once on missing
+  stores/legacy layout, balanced-loss positives, metrics accumulation). Full
+  suite: 22 failed (pre-existing baseline) + 448 passed (+8 new), 2 skipped,
+  1 xfailed.
+- Scratch data: `scripts/d3_scratch_convert.py` -> `runs/d3_scratch_mk2/`
+  (400 PDBs <=400KB, seed 20261215, I0EY06 excluded) + `rarity_stats.json`
+  (chi zero-slot fraction, bond-class rates per edge/structure).
+
+**Pre-GPU checklist:**
+- [ ] Rarity stats review: disulfide/pi rates -> is pos_weight cap 50 enough
+      (else focal loss); chi zero-slot fraction (PDB-resolution side chains).
+- [ ] CHI_ATOMS (pdbgraphmk2, residue-name keyed) vs MAX_CHI_BY_AA (refiner,
+      1-letter) slot-count consistency on the scratch subset — a mismatch
+      would mislabel which sin/cos slots the mask keeps.
+- [ ] Smoke run on the scratch h5 (cuda:1, coordinated with the ①② queue):
+      both flags on, 1-2 epochs, confirm D3 metrics move, no NaNs, memory ok.
+- [ ] Phase C note: these terms REQUIRE mk2-built data (legacy h5 lacks the
+      stores -> terms idle). Phase C rebuild remains gated on ①② results.
+
 ## Verified-good (no action)
 
 STE correct; EMA codebook train-only, hard argmin at eval (no train/eval

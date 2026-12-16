@@ -6,7 +6,6 @@ scored as zero-angle observations.
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import pytorch_lightning as L
 
 
 AA_ORDER = "ARNDCQEGHILKMFPSTWYV"
@@ -82,10 +81,6 @@ class SidechainRefiner(nn.Module):
         predict_rotamers=True,
     ):
         super().__init__()
-
-        L.seed_everything(42)
-        torch.backends.cudnn.deterministic = True
-        torch.backends.cudnn.benchmark = False
 
         self.latent_dim = latent_dim
         self.aa_embed_dim = aa_embed_dim
