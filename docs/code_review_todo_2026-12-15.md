@@ -458,13 +458,15 @@ bond-class recovery (disulfide/pi-stacking).
 - [x] CHI_ATOMS vs MAX_CHI_BY_AA consistency — DONE: 20/20 slot counts
       match (3-letter converter table vs 1-letter refiner dict); locked in
       by `test_chi_slot_counts_match_converter` (drift guard).
-- [ ] Smoke run: CPU smoke (`runs/d3_smoke/training.yaml`, 1 epoch, both
-      flags on) validates wiring end-to-end WITHOUT touching cuda:1
-      (①② queue owns it; ~4.6GB free is not enough headroom to risk).
-      Bonus data point: the trainer still imports the LEGACY pdbgraph
-      reader (:13, Phase-B flip gated) — the smoke exercises legacy-reader
-      compatibility with an mk2-built h5 (extra stores + 12-dim edge_attr).
-      GPU smoke deferred until ①② finish (watcher armed).
+- [x] CPU smoke — DONE 2026-12-16 (`runs/d3_smoke/`, 1 epoch, both flags
+      on, device cpu): PASSED end-to-end, exit 0, no NaNs; D3 metric line
+      `[disulfide: 228, stacking: 1366; 650302 edges]` matches an
+      independent recount of the trainer's exact train split (val_seed 7)
+      edge-for-edge. Two real bugs found+fixed en route (coords layout,
+      coalesced targets — see data-semantics findings above). The smoke
+      also exercised the LEGACY pdbgraph reader on the mk2-built h5
+      (compatible, see findings). GPU smoke deferred until ①② finish
+      (watcher armed) — cuda:1 free headroom too small to risk contention.
 - [ ] Phase C note: these terms REQUIRE mk2-built data (legacy h5 lacks the
       stores -> terms idle). Phase C rebuild remains gated on ①② results.
 
