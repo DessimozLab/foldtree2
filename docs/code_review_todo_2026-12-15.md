@@ -221,6 +221,15 @@ apply to any future run, notebook or script.
       `foldtree2/tests/test_aa_soft_targets.py` — 15/15 pass (legacy-equivalence,
       soft-CE/manual-weighted-mean formulas, Gibbs optimum, gradient flow,
       module validation/cache). A/B runs (vs F-2 config) deferred until GPU free.
+      **Subset A/B screening DONE 2026-12-16** (500-struct ab500, 10 epochs,
+      seed 0, vs ab500_baseline): p21 blosum best val AA 19.5% vs baseline
+      25.1% — slower AA convergence (soft targets raise the CE floor; expected),
+      no divergence; p22 hardneg 24.5% / p24 structonly 23.7% = parity with
+      best final train AA (2.413/2.407 vs 2.440). **USER DECISION 2026-12-16:
+      KEEP P2-1** — subset AA cost accepted as the retention bet; arbiter is
+      retention/TCS on the 25-family cohort with a full-epoch encoder, not
+      subset val AA. p22/p24 screening-parity; full-epoch promotion queue
+      (p21+p22+p24) pending GPU free after F-2.
 - [ ] **P2-2. Hard negative sampling for contacts.** Uniform random negatives are
       trivially separable; sample near-homolog negatives to force transferable
       contact rules into the code.
