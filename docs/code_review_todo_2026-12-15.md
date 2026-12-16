@@ -363,6 +363,16 @@ apply to any future run, notebook or script.
 
 ## D3 — decoder-side recovery of new mk2 signal (Tier 1 + Tier 2)
 
+**STATUS (user decision 2026-12-16): Tier-1 (sidechain refinement) is
+DEFERRED — last step, revisit only once everything else works (①② queue
+results, Phase-C rebuild, Tier-2 outcomes). Code stays as-is (flag-gated,
+off by default = dormant). Tier-2 (bond channels) is the priority D3 track.
+Cost note from the CPU microbenchmark: the refiner is 19.9M params
+(6x512 transformer, October-snapshot defaults) and ~4.2 s/batch fwd+bwd on
+CPU vs ~14 ms for the bond head - if Tier-1 ever graduates past "last
+step", shrinking model_dim/nlayers (~8x fewer params) or a config knob are
+the first levers.**
+
 Motivation: the empirical mk1<->mk2 converter diff showed mk2 carries new node
 stores absent from mk1 (`chi` (N,8) sin/cos chi1-4, `sc_centroid` (N,4),
 `cbcoords` (N,3), `q_true` (N,4)) plus 8 track scalars, and on the edge side
@@ -467,6 +477,9 @@ bond-class recovery (disulfide/pi-stacking).
       also exercised the LEGACY pdbgraph reader on the mk2-built h5
       (compatible, see findings). GPU smoke deferred until ①② finish
       (watcher armed) — cuda:1 free headroom too small to risk contention.
+      Per the Tier-1 deferral above, the GPU smoke should run
+      **Tier-2 only** (`--bond-channel-recovery`, sidechain flag off);
+      Tier-1 wiring is already proven by the CPU smoke + unit tests.
 - [ ] Phase C note: these terms REQUIRE mk2-built data (legacy h5 lacks the
       stores -> terms idle). Phase C rebuild remains gated on ①② results.
 
