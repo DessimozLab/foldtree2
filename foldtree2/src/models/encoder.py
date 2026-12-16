@@ -149,6 +149,13 @@ class mk1_Encoder(torch.nn.Module):
 		# === Codebook Options ===
 		EMA: bool = False,
 		reset_codes: bool = True,
+		# === VQ regularizer weights (None => VectorQuantizerEMA defaults: kl=0.1, diversity=0.5, entropy=0, js=0, H2=0) ===
+		vq_klweight = None,
+		vq_diversityweight = None,
+		vq_entropyweight = None,
+		vq_jsweight = None,
+		vq_h2weight = None,
+		vq_h2_tau = None,
 		# === Commitment Scheduling ===
 		use_commitment_scheduling: bool = False,
 		commitment_warmup_steps: int = 5000,
@@ -306,6 +313,19 @@ class mk1_Encoder(torch.nn.Module):
 		)
 		
 		# Vector quantizer
+		vq_reg_kwargs = {}
+		if vq_klweight is not None:
+			vq_reg_kwargs['klweight'] = vq_klweight
+		if vq_diversityweight is not None:
+			vq_reg_kwargs['diversityweight'] = vq_diversityweight
+		if vq_entropyweight is not None:
+			vq_reg_kwargs['entropyweight'] = vq_entropyweight
+		if vq_jsweight is not None:
+			vq_reg_kwargs['jsweight'] = vq_jsweight
+		if vq_h2weight is not None:
+			vq_reg_kwargs['H2_weight'] = vq_h2weight
+		if vq_h2_tau is not None:
+			vq_reg_kwargs['H2_tau'] = vq_h2_tau
 		if EMA:
 			self.vector_quantizer = VectorQuantizerEMA(
 				num_embeddings, out_channels, commitment_cost, 
@@ -314,7 +334,8 @@ class mk1_Encoder(torch.nn.Module):
 				commitment_warmup_steps=commitment_warmup_steps,
 				commitment_schedule=commitment_schedule,
 				commitment_start=commitment_start,
-				commitment_end=commitment_cost
+				commitment_end=commitment_cost,
+				**vq_reg_kwargs
 			)
 		else:
 			self.vector_quantizer = VectorQuantizer(num_embeddings, out_channels, commitment_cost)

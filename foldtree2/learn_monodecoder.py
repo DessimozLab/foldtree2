@@ -11,7 +11,8 @@ import torch
 from torch_geometric.data import DataLoader
 import numpy as np
 from foldtree2.src.graphs import pdbgraph
-from foldtree2.src.training.training_protocol import held_out_split
+from foldtree2.src.training.training_protocol import held_out_split, load_oma_group_map
+from foldtree2.src.training.grad_guard import guarded_optimizer_step
 from foldtree2.src.models import encoder as ecdr
 from foldtree2.src.losses.losses import recon_loss_diag, recon_loss_diag_with_regs, aa_reconstruction_loss, angles_reconstruction_loss, ss_reconstruction_loss, UncertaintyWeighting , batch_fape_loss, batch_lddt_loss, batch_delta_loss, quaternion_geodesic_loss, quaternion_angle_loss
 from foldtree2.src.models.mono_decoders import MultiMonoDecoder
@@ -323,6 +324,8 @@ parser.add_argument('--plateau-monitor', choices=['validation_loss', 'training_a
 					help='Plateau scheduler metric; notebook monitors summed training AA loss')
 parser.add_argument('--gradient-accumulation-steps', '--grad-accum', type=int, default=2,
 					help='Number of gradient accumulation steps (default: 2)')
+parser.add_argument('--max-nan-steps', type=int, default=20,
+					help='P0-7: stop training after this many optimizer steps saw NaN/Inf gradients (default: 20)')
 parser.add_argument('--num-cycles', type=int, default=3,
 					help='Number of cycles for cosine_restarts scheduler (default: 3)')
 parser.add_argument('--use-muon', action='store_true',
@@ -385,6 +388,8 @@ parser.add_argument('--val-split', type=float, default=0.1,
 					help='Fraction of data to use for validation (default: 0.1)')
 parser.add_argument('--val-seed', type=int, default=42,
 					help='Random seed for train/val split (default: 42)')
+parser.add_argument('--oma-group-map', type=str, default=None,
+					help='P1-3: TSV (accession<TAB>OMA-group) for group-level train/val split so homologous structures never cross the split; group 0 or missing = singleton. Default: None (legacy index-level permutation split)')
 
 # Commitment cost scheduling
 parser.add_argument('--commitment-cost', type=float, default=0.9,
@@ -398,6 +403,20 @@ parser.add_argument('--commitment-warmup-steps', type=int, default=1000,
 					help='Number of steps to warmup commitment cost (default: 1000)')
 parser.add_argument('--commitment-start', type=float, default=0.5,
 					help='Starting commitment cost when using scheduling (default: 0.5)')
+
+# VQ codebook regularizer weights (None => VectorQuantizerEMA defaults: kl=0.1, diversity=0.5, entropy=0, js=0, H2=0)
+parser.add_argument('--vq-kl-weight', type=float, default=None,
+					help='KL(usage || running prior) weight in the VQ loss; None = quantizer default 0.1')
+parser.add_argument('--vq-diversity-weight', type=float, default=None,
+					help='Codebook diversity regularizer weight; None = quantizer default 0.5')
+parser.add_argument('--vq-entropy-weight', type=float, default=None,
+					help='Usage-entropy maximizer weight; None = quantizer default 0 (off)')
+parser.add_argument('--vq-js-weight', type=float, default=None,
+					help='Jensen-Shannon(usage || prior) weight; None = quantizer default 0 (off)')
+parser.add_argument('--vq-h2-weight', type=float, default=None,
+					help='Second-order entropy rate (H2) weight; None = quantizer default 0 (off)')
+parser.add_argument('--vq-h2-tau', type=float, default=None,
+					help='Temperature for the H2 soft assignment; None = quantizer default 0.1')
 
 # Loss weight arguments
 parser.add_argument('--edgeweight', type=float, default=0.1,
@@ -416,6 +435,8 @@ parser.add_argument('--ss-weight', type=float, default=0.1,
 					help='Weight for secondary structure loss (default: 0.1)')
 parser.add_argument('--use-regularized-recon-loss', action='store_true',
 					help='Use recon_loss_diag_with_regs instead of recon_loss_diag for contact reconstruction')
+parser.add_argument('--min-seq-sep', type=int, default=0,
+					help='P1-1: only supervise contact edges with |i-j| > this sequence separation (0 = no filter, backward compatible; negatives unaffected)')
 parser.add_argument('--recon-reg-w-embed-norm', type=float, default=1e-4,
 					help='Weight for embedding norm regularizer in regularized recon loss (default: 1e-4)')
 parser.add_argument('--recon-reg-w-embed-smooth', type=float, default=1e-3,
@@ -826,7 +847,21 @@ if args.max_residues is not None:
 	struct_dat = torch.utils.data.Subset(struct_dat, keep_indices)
 
 # Match the notebook split without changing the model initialization RNG seed.
-train_dataset, val_dataset = held_out_split(struct_dat, args.val_split, args.val_seed)
+# P1-3: with --oma-group-map (accession->OMA-group TSV) the split is made at GROUP level
+# so homologous structures never cross train/val; without it, legacy index-level split.
+group_ids = None
+if args.oma_group_map:
+	if not os.path.exists(args.oma_group_map):
+		raise FileNotFoundError(f'--oma-group-map: {args.oma_group_map} not found')
+	# OMA group 0 (or unparseable) = 'no group assignment' -> singleton (None).
+	oma_groups = load_oma_group_map(args.oma_group_map)
+	_base = struct_dat.dataset if isinstance(struct_dat, torch.utils.data.Subset) else struct_dat
+	_idxs = struct_dat.indices if isinstance(struct_dat, torch.utils.data.Subset) else range(len(_base))
+	accessions = [_base.structlist[i] for i in _idxs]
+	group_ids = [oma_groups.get(a) for a in accessions]
+	_n_grouped = sum(1 for g in group_ids if g is not None)
+	print(f'OMA group map: {_n_grouped}/{len(group_ids)} structures have an OMA group; {len(group_ids) - _n_grouped} singletons (no group info)')
+train_dataset, val_dataset = held_out_split(struct_dat, args.val_split, args.val_seed, group_ids=group_ids)
 train_size, val_size = len(train_dataset), len(val_dataset)
 
 print(f"Dataset split: {train_size} training samples, {val_size} validation samples")
@@ -865,7 +900,9 @@ if not args.preflight_only:
 		json.dump(vars(args), stream, indent=2, sort_keys=True)
 	with open(os.path.join(modeldir, modelname + '_split.json'), 'w') as stream:
 		json.dump({'dataset': os.path.realpath(args.dataset), 'seed': args.val_seed,
-			'fraction': args.val_split, 'protocol': 'notebook_permutation_prefix_rounded_v1',
+			'fraction': args.val_split,
+			'protocol': 'oma_group_level_v1' if group_ids is not None else 'notebook_permutation_prefix_rounded_v1',
+			'oma_group_map': os.path.realpath(args.oma_group_map) if args.oma_group_map else None,
 			'training_indices': train_dataset.indices, 'validation_indices': val_dataset.indices}, stream)
 
 # Setup TensorBoard
@@ -935,8 +972,14 @@ else:
 		commitment_schedule='linear',
 		commitment_start=0.1,
 		concat_positions=False,
-		learn_positions=True
-	)
+		learn_positions=True,
+		vq_klweight=args.vq_kl_weight,
+		vq_diversityweight=args.vq_diversity_weight,
+		vq_entropyweight=args.vq_entropy_weight,
+		vq_jsweight=args.vq_js_weight,
+		vq_h2weight=args.vq_h2_weight,
+		vq_h2_tau=args.vq_h2_tau
+		)
 
 	# MultiMonoDecoder for sequence and geometry
 	print("Using notebook-style decoder configuration")
@@ -1291,7 +1334,7 @@ def quick_validate(encoder, decoder, val_dataset, device, args, n_samples=10):
 		out = decoder(data, None)
 		edge_index = data.edge_index_dict.get(('res', 'contactPoints', 'res')) if hasattr(data, 'edge_index_dict') else None
 
-		logitloss = torch.tensor(0.0, device=device)
+		distoloss = torch.tensor(0.0, device=device)  # distance (disto) term — 2nd return of recon_loss_diag*; historically misnamed "logitloss"
 		edgeloss = torch.tensor(0.0, device=device)
 		if edge_index is not None:
 			if args.use_regularized_recon_loss:
@@ -1300,15 +1343,17 @@ def quick_validate(encoder, decoder, val_dataset, device, args, n_samples=10):
 					pos_edge_index=edge_index,
 					decoder=decoder,
 					key='edge_probs',
+					normalize=args.normalize_losses,  # P0-6: consistent with diag branch + training loop
 					plddt=args.mask_plddt,
 					plddt_thresh=args.plddt_threshold,
+					min_seq_sep=args.min_seq_sep,  # P1-1: sequence-local supervision filter
 					reg_config=recon_reg_config,
 					latent_key=recon_reg_latent_key,
 					return_components=True,
 				)
-				edgeloss, logitloss = recon_out[0], recon_out[1]
+				edgeloss, distoloss = recon_out[0], recon_out[1]
 			else:
-				edgeloss, logitloss = recon_loss_diag(
+				edgeloss, distoloss = recon_loss_diag(
 					data,
 					edge_index,
 					decoder,
@@ -1316,6 +1361,7 @@ def quick_validate(encoder, decoder, val_dataset, device, args, n_samples=10):
 					key='edge_probs',
 					plddt_thresh=args.plddt_threshold,
 					normalize=args.normalize_losses,
+					min_seq_sep=args.min_seq_sep,  # P1-1
 				)
 
 		xloss = aa_reconstruction_loss(data['AA'].x, out['aa'], normalize=args.normalize_losses)
@@ -1405,7 +1451,7 @@ def quick_validate(encoder, decoder, val_dataset, device, args, n_samples=10):
 
 	vq_val = float(vqloss.item()) if isinstance(vqloss, torch.Tensor) else float(vqloss)
 	avg_loss_x      = float(xloss.item())
-	avg_logit_loss  = float(logitloss.item())
+	avg_logit_loss  = float(distoloss.item())
 	avg_loss_edge   = float(edgeloss.item())
 	avg_loss_fft2   = float(fft2loss.item())
 	avg_angles_loss = float(angles_loss.item())
@@ -1480,7 +1526,7 @@ def validate(encoder, decoder, val_loader, device, args):
 			edge_index = data.edge_index_dict.get(('res', 'contactPoints', 'res')) if hasattr(data, 'edge_index_dict') else None
 
 			# Edge reconstruction loss
-			logitloss = torch.tensor(0.0, device=device)
+			distoloss = torch.tensor(0.0, device=device)  # distance (disto) term — 2nd return of recon_loss_diag*; historically misnamed "logitloss"
 			edgeloss = torch.tensor(0.0, device=device)
 			if edge_index is not None:
 				if args.use_regularized_recon_loss:
@@ -1489,21 +1535,24 @@ def validate(encoder, decoder, val_loader, device, args):
 						pos_edge_index=edge_index,
 						decoder=decoder,
 						key='edge_probs',
+						normalize=args.normalize_losses,  # P0-6: consistent with diag branch + training loop
 						plddt=args.mask_plddt,
 						plddt_thresh=args.plddt_threshold,
+						min_seq_sep=args.min_seq_sep,  # P1-1: sequence-local supervision filter
 						reg_config=recon_reg_config,
 						latent_key=recon_reg_latent_key,
 						return_components=True,
 					)
-					edgeloss, logitloss = recon_out[0], recon_out[1]
+					edgeloss, distoloss = recon_out[0], recon_out[1]
 				else:
-					edgeloss, logitloss = recon_loss_diag(
+					edgeloss, distoloss = recon_loss_diag(
 						data,
 						edge_index,
 						decoder,
 						plddt=args.mask_plddt,
 						key='edge_probs',
 						normalize=args.normalize_losses,
+						min_seq_sep=args.min_seq_sep,  # P1-1
 					)
 			
 			# Amino acid reconstruction loss
@@ -1582,7 +1631,7 @@ def validate(encoder, decoder, val_loader, device, args):
 			total_loss_x += float(xloss.item())
 			total_aa_correct += aa_correct
 			total_aa_residues += aa_residues
-			total_logit_loss += float(logitloss.item())
+			total_logit_loss += float(distoloss.item())
 			total_loss_edge += float(edgeloss.item())
 			total_loss_fft2 += float(fft2loss.item())
 			total_angles_loss += float(angles_loss.item())
@@ -1681,7 +1730,17 @@ print()
 early_stop_best = None
 early_stop_wait = 0
 
+# P0-7 (ported from test_monodecoders.ipynb cell 35): cumulative count of
+# optimizer steps that saw NaN/Inf grads. Steps with bad grads are discarded
+# (optimizer.step() skipped); training stops once max_nan_steps is reached.
+# GradScaler tracks inf but NOT nan, so nan grads must never reach step().
+nan_step_count = 0
+nan_stop = False
+
 for epoch in range(args.epochs):
+	if nan_stop:
+		print("Stopping training: NaN/Inf gradient threshold reached.")
+		break
 	# Keep per-epoch weights accessible for scheduling and TensorBoard logging
 	xweight_epoch = xweight
 	ss_weight_epoch = ss_weight
@@ -1720,13 +1779,15 @@ for epoch in range(args.epochs):
 				z, vqloss = encoder(data)
 				data['res'].x = z
 				active_losses = []
+				if args.normalize_losses:
+					active_losses.append(2)  # VQ loss index (encoder always computes it; was never appended, so the UW mask excluded it)
 				
 				# Forward pass through decoder
 				out = decoder(data, None)
 				edge_index = data.edge_index_dict.get(('res', 'contactPoints', 'res')) if hasattr(data, 'edge_index_dict') else None
 
 				# Edge reconstruction loss
-				logitloss = torch.tensor(0.0, device=device)
+				distoloss = torch.tensor(0.0, device=device)  # distance (disto) term — 2nd return of recon_loss_diag*; historically misnamed "logitloss"
 				edgeloss = torch.tensor(0.0, device=device)
 				if edge_index is not None:
 					if args.use_regularized_recon_loss:
@@ -1735,24 +1796,28 @@ for epoch in range(args.epochs):
 							pos_edge_index=edge_index,
 							decoder=decoder,
 							key='edge_probs',
+							normalize=args.normalize_losses,
 							plddt=args.mask_plddt,
 							plddt_thresh=args.plddt_threshold,
+							min_seq_sep=args.min_seq_sep,  # P1-1: sequence-local supervision filter
 							reg_config=recon_reg_config,
 							latent_key=recon_reg_latent_key,
 							return_components=True,
 						)
-						edgeloss, logitloss = recon_out[0], recon_out[1]
+						edgeloss, distoloss = recon_out[0], recon_out[1]
 					else:
-						edgeloss, logitloss = recon_loss_diag(
+						edgeloss, distoloss = recon_loss_diag(
 							data,
 							edge_index,
 							decoder,
 							plddt=args.mask_plddt,
 							key='edge_probs',
 							normalize=args.normalize_losses,
+							min_seq_sep=args.min_seq_sep,  # P1-1
 						)
 					if args.normalize_losses:
 						active_losses.append(1)
+						active_losses.append(6)  # disto term (2nd return of recon_loss_diag*) — was never appended, so the UW mask silently excluded it
 				
 				# Amino acid reconstruction loss
 				xloss = aa_reconstruction_loss(data['AA'].x, out['aa'], normalize=args.normalize_losses)
@@ -1864,7 +1929,7 @@ for epoch in range(args.epochs):
 							current_fft2weight * fft2loss,
 							current_angles_weight * angles_loss,
 							current_ss_weight * ss_loss,
-							current_logitweight * logitloss,
+							current_logitweight * distoloss,
 							args.fape_weight * fape_loss,
 							args.lddt_weight * lddt_loss,
 							args.delta_weight * delta_loss,
@@ -1877,7 +1942,7 @@ for epoch in range(args.epochs):
 					loss = (
 						current_xweight * xloss + current_edgeweight * edgeloss + current_vqweight * vqloss +
 						current_fft2weight * fft2loss + current_angles_weight * angles_loss +
-						current_ss_weight * ss_loss + current_logitweight * logitloss +
+						current_ss_weight * ss_loss + current_logitweight * distoloss +
 						args.lddt_weight * lddt_loss + args.fape_weight * fape_loss + args.delta_weight * delta_loss +
 						args.quat_geo_weight * quat_geo_loss + args.quat_angle_weight * quat_angle_loss_val
 					)
@@ -1889,11 +1954,13 @@ for epoch in range(args.epochs):
 			z, vqloss = encoder(data)
 			data['res'].x = z
 			active_losses = []
+			if args.normalize_losses:
+				active_losses.append(2)  # VQ loss index (encoder always computes it; was never appended, so the UW mask excluded it)
 			
 			out = decoder(data, None)
 			edge_index = data.edge_index_dict.get(('res', 'contactPoints', 'res')) if hasattr(data, 'edge_index_dict') else None
 
-			logitloss = torch.tensor(0.0, device=device)
+			distoloss = torch.tensor(0.0, device=device)  # distance (disto) term — 2nd return of recon_loss_diag*; historically misnamed "logitloss"
 			edgeloss = torch.tensor(0.0, device=device)
 			if edge_index is not None:
 				if args.use_regularized_recon_loss:
@@ -1902,24 +1969,28 @@ for epoch in range(args.epochs):
 						pos_edge_index=edge_index,
 						decoder=decoder,
 						key='edge_probs',
+						normalize=args.normalize_losses,  # P0-6: consistent with diag branch + training loop
 						plddt=args.mask_plddt,
 						plddt_thresh=args.plddt_threshold,
+						min_seq_sep=args.min_seq_sep,  # P1-1: sequence-local supervision filter
 						reg_config=recon_reg_config,
 						latent_key=recon_reg_latent_key,
 						return_components=True,
 					)
-					edgeloss, logitloss = recon_out[0], recon_out[1]
+					edgeloss, distoloss = recon_out[0], recon_out[1]
 				else:
-					edgeloss, logitloss = recon_loss_diag(
+					edgeloss, distoloss = recon_loss_diag(
 						data,
 						edge_index,
 						decoder,
 						plddt=args.mask_plddt,
 						key='edge_probs',
 						normalize=args.normalize_losses,
+						min_seq_sep=args.min_seq_sep,  # P1-1
 					)
 				if args.normalize_losses:
 					active_losses.append(1)
+					active_losses.append(6)  # disto term (2nd return of recon_loss_diag*) — was never appended, so the UW mask silently excluded it
 			
 			xloss = aa_reconstruction_loss(data['AA'].x, out['aa'], normalize=args.normalize_losses)
 			if args.normalize_losses:
@@ -2026,7 +2097,7 @@ for epoch in range(args.epochs):
 						current_fft2weight * fft2loss,
 						current_angles_weight * angles_loss,
 						current_ss_weight * ss_loss,
-						current_logitweight * logitloss,
+						current_logitweight * distoloss,
 						args.fape_weight * fape_loss,
 						args.lddt_weight * lddt_loss,
 						args.delta_weight * delta_loss,
@@ -2039,7 +2110,7 @@ for epoch in range(args.epochs):
 				loss = (
 					current_xweight * xloss + current_edgeweight * edgeloss + current_vqweight * vqloss +
 					current_fft2weight * fft2loss + current_angles_weight * angles_loss +
-					current_ss_weight * ss_loss + current_logitweight * logitloss +
+					current_ss_weight * ss_loss + current_logitweight * distoloss +
 					args.fape_weight * fape_loss + args.lddt_weight * lddt_loss + args.delta_weight * delta_loss +
 					args.quat_geo_weight * quat_geo_loss + args.quat_angle_weight * quat_angle_loss_val
 				)
@@ -2059,31 +2130,29 @@ for epoch in range(args.epochs):
 		
 		# Only update weights every gradient_accumulation_steps
 		if (batch_idx + 1) % args.gradient_accumulation_steps == 0:
-			if clip_grad:
-				if args.mixed_precision and use_scaler:
-					scaler.unscale_(optimizer)
-				torch.nn.utils.clip_grad_norm_(encoder.parameters(), max_norm=1.0)
-				torch.nn.utils.clip_grad_norm_(decoder.parameters(), max_norm=1.0)
-			
-			# Step optimizer with scaler
-			if args.mixed_precision and use_scaler:
-				scaler.step(optimizer)
-				scaler.update()
+			# P0-7: guarded step (unscale -> scan ALL params -> skip on NaN/Inf),
+			# shared with tests via foldtree2/src/training/grad_guard.py.
+			step_result = guarded_optimizer_step(
+				optimizer,
+				scaler=scaler if (args.mixed_precision and use_scaler) else None,
+				clip=clip_grad,
+				modules=(encoder, decoder),
+				scheduler=scheduler if (scheduler is not None and scheduler_step_mode == 'step') else None,
+				label=f'epoch {epoch+1}, batch {batch_idx}',
+			)
+			if step_result['bad']:
+				nan_step_count += 1
+				if nan_step_count >= args.max_nan_steps:
+					print(f"nan_step_count reached max_nan_steps={args.max_nan_steps} - stopping training.")
+					nan_stop = True
 			else:
-				optimizer.step()
-			optimizer.zero_grad(set_to_none=True)  # Better than zero_grad()
-
-			# Step scheduler if it's a step-based scheduler
-			if scheduler is not None and scheduler_step_mode == 'step':
-				scheduler.step()
-			
-			global_step += 1
+				global_step += 1
 
 		
 
 		# Accumulate losses (unscaled for reporting)
 		total_loss_x += float(xloss.item())
-		total_logit_loss += float(logitloss.item())
+		total_logit_loss += float(distoloss.item())
 		total_loss_edge += float(edgeloss.item())
 		total_loss_fft2 += float(fft2loss.item())
 		total_angles_loss += float(angles_loss.item())
@@ -2097,17 +2166,20 @@ for epoch in range(args.epochs):
 	
 	# Clean up any remaining gradients at epoch end
 	if len(train_loader) % args.gradient_accumulation_steps != 0:
-		if clip_grad:
-			if args.mixed_precision and use_scaler:
-				scaler.unscale_(optimizer)
-			torch.nn.utils.clip_grad_norm_(encoder.parameters(), max_norm=1.0)
-			torch.nn.utils.clip_grad_norm_(decoder.parameters(), max_norm=1.0)
-		if args.mixed_precision and use_scaler:
-			scaler.step(optimizer)
-			scaler.update()
-		else:
-			optimizer.step()
-		optimizer.zero_grad(set_to_none=True)  # Better than zero_grad()
+		# P0-7: same guarded-step treatment as the accumulation block
+		# (no scheduler step here, matching the historical remainder behavior).
+		step_result = guarded_optimizer_step(
+			optimizer,
+			scaler=scaler if (args.mixed_precision and use_scaler) else None,
+			clip=clip_grad,
+			modules=(encoder, decoder),
+			scheduler=None,
+			label=f'epoch-end remainder (epoch {epoch+1})',
+		)
+		if step_result['bad']:
+			nan_step_count += 1
+			if nan_step_count >= args.max_nan_steps:
+				nan_stop = True
 
 	denominator = len(train_loader)  # report total loss if not normalizing, otherwise report average loss
 

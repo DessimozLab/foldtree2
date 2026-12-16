@@ -12,7 +12,9 @@ This searches PDBs using the current mk2 converter. Verify populated HDF5
 groups and conversion logs. Graphs, checkpoints, and inference must share feature
 definitions, not just alphabet size. Retained production encoders expect 857
 features; approved new 10/50 training also uses 857 features from the notebook's
-precomputed `/mnt/data2/datasets/ft2_train_final.h5`. The earlier 865-feature
+precomputed `/mnt/data2/datasets/ft2_train_final.h5` (legacy-converter
+provenance and the full dataset inventory:
+[dataset provenance](dataset_provenance.md)). The earlier 865-feature
 training attempt is superseded; its checkpoints are preserved separately.
 Arbitrary graph datasets are not interchangeable.
 

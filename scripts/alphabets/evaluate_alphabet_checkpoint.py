@@ -7,6 +7,7 @@ if _bootstrap_root not in _bootstrap_sys.path:
     _bootstrap_sys.path.insert(0, _bootstrap_root)
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -24,15 +25,21 @@ def main():
     parser.add_argument('--batch-size', type=int, default=8)
     parser.add_argument('--val-seed', type=int, default=7)
     parser.add_argument('--val-split', type=float, default=.1)
+    parser.add_argument('--oma-group-map', default=None,
+                        help='P1-3: TSV (accession<TAB>OMA-group) used at training time; pass it here to reproduce the group-level validation split')
     parser.add_argument('--threads', type=int, default=8)
     args = parser.parse_args()
     import torch
     from torch_geometric.loader import DataLoader
     from foldtree2.src.graphs.pdbgraph import StructureDataset
-    from foldtree2.src.training.training_protocol import held_out_split
+    from foldtree2.src.training.training_protocol import held_out_split, load_oma_group_map
     torch.set_num_threads(args.threads)
     dataset = StructureDataset(args.dataset)
-    _, validation = held_out_split(dataset, args.val_split, args.val_seed)
+    group_ids = None
+    if args.oma_group_map:
+        oma_groups = load_oma_group_map(args.oma_group_map)
+        group_ids = [oma_groups.get(a) for a in dataset.structlist]
+    _, validation = held_out_split(dataset, args.val_split, args.val_seed, group_ids=group_ids)
     encoder = torch.load(args.encoder, map_location=args.device, weights_only=False).eval()
     decoder = torch.load(args.decoder, map_location=args.device, weights_only=False).eval()
     encoder.device = torch.device(args.device)
@@ -52,7 +59,8 @@ def main():
             correct += int((output['aa'].argmax(dim=1) == target).sum())
             total += len(target)
     result = {'encoder': args.encoder, 'decoder': args.decoder, 'dataset': args.dataset,
-              'split_protocol': 'notebook_permutation_prefix_rounded_v1',
+              'split_protocol': 'oma_group_level_v1' if group_ids is not None else 'notebook_permutation_prefix_rounded_v1',
+              'oma_group_map': os.path.realpath(args.oma_group_map) if args.oma_group_map else None,
               'val_seed': args.val_seed, 'val_split': args.val_split, 'n_structures': len(validation),
               'n_residues': total, 'aa_accuracy': correct / total,
               'observed_states': int((counts > 0).sum()), 'state_counts': counts.tolist()}

@@ -149,7 +149,23 @@ makesubmat --modelname my_model --encode_alns
 						help='HDF5 dataset filename for storing PyG-converted structures')
 	parser.add_argument('--device', default=None, help='Encoding device, e.g. cpu or cuda:0 (default: auto)')
 	parser.add_argument('--fident_thresh', type=float, default=0.3, 
-						help='Sequence identity threshold for including alignment pairs in matrix computation (default: 0.3)')
+						help='Upper sequence-identity bound for including alignment pairs; only pairs with fident < fident_thresh are counted (default: 0.3)')
+	parser.add_argument('--fident_min', type=float, default=None,
+						help='Optional lower sequence-identity bound; only pairs with fident_min <= fident < fident_thresh are counted. '
+							 'Set fident_thresh > 1.0 (e.g. 2.0) to disable the upper bound. Default: None (no lower bound).')
+	parser.add_argument('--pair_row', choices=['first', 'best'], default='first',
+						help='Which alignment row per query-target pair to use: first (default, historical behavior) or best (highest bits score)')
+	parser.add_argument('--weight_mode', choices=['none', 'henikoff'], default='none',
+						help='Sequence weighting for pair counts and background frequencies: none (default) or '
+							 'henikoff-style neighborhood weighting w(a) = 1 / (1 + |N(a)|)')
+	parser.add_argument('--henikoff_tau', type=float, default=0.6,
+						help='Sequence identity threshold defining the Henikoff neighborhood (default: 0.6)')
+	parser.add_argument('--bg_mode', choices=['accession', 'uniform'], default='accession',
+						help='Background model for log-odds: accession composition (default) or uniform 1/k')
+	parser.add_argument('--pseudocount', type=float, default=1e-20,
+						help='Pseudocount added to observed and expected frequencies in log-odds computation (default: 1e-20)')
+	parser.add_argument('--scaling_factor', type=float, default=1.0,
+						help='Scaling factor applied to log-odds before exponentiating the RAxML rate matrix (default: 1.0)')
 	parser.add_argument('--monitor-convergence', action='store_true',
 						help='Track notebook-style convergence metrics during alignment processing')
 	parser.add_argument('--update-interval', type=int, default=5,
@@ -453,6 +469,11 @@ def compute_pair_counts_and_bg(
 		char_set,
 		char_position_map,
 		fident_thresh=0.3,
+		fident_min=None,
+		pair_row='first',
+		weight_mode='none',
+		henikoff_tau=0.6,
+		bg_mode='accession',
 		update_interval=5,
 		aln_limit=None,
 		monitor=None,
@@ -460,28 +481,50 @@ def compute_pair_counts_and_bg(
 		show_plots=False,
 		plot_figsize=(18, 12),
 		return_stats=False,
-	):
+):
 	"""
 	Compute pair counts and background frequencies from structural alignments.
-	
+
 	This function processes structural alignment files to count co-occurrences
 	of structural tokens in aligned positions. These counts form the basis
 	for calculating log-odds scores in the substitution matrix.
-	
+
 	Args:
 		alnfiles (list): List of alignment file paths
 		encoded_df (pd.DataFrame): DataFrame with encoded structural sequences
 		char_set (list): List of unique structural tokens
 		char_position_map (dict): Mapping from tokens to matrix indices
-		fident_thresh (float): Minimum fractional identity threshold for alignments
-		
+		fident_thresh (float): Upper fractional-identity bound; pairs with
+			fident >= fident_thresh are excluded (values > 1.0 disable it)
+		fident_min (float): Optional lower fractional-identity bound; pairs with
+			fident < fident_min are excluded. Only pairs inside the band
+			[fident_min, fident_thresh) contribute (default: None).
+		pair_row (str): 'first' uses the first alignment row per query-target
+			pair (historical behavior); 'best' uses the row with highest bits.
+		weight_mode (str): 'none' counts every pair once; 'henikoff' weights each
+			pair by the mean neighborhood weight of its two accessions,
+			w(a) = 1 / (1 + |N(a)|), where N(a) are accessions with sequence
+			identity >= henikoff_tau (any alignment row, both directions).
+		henikoff_tau (float): Sequence identity threshold for the Henikoff
+			neighborhood (default: 0.6).
+		bg_mode (str): 'accession' accumulates background composition once per
+		(accession-weighted) sequence as processed; 'uniform' uses a fixed
+			uniform 1/k background.
+		update_interval (int): Convergence-monitor update interval
+		aln_limit (int): Optional cap on processed alignment files
+		monitor (MatrixConvergenceMonitor): Optional convergence monitor
+		live_plot (bool): Render convergence plots live
+		show_plots (bool): Show plots interactively
+		plot_figsize (tuple): Figure size for live plots
+		return_stats (bool): Return processing stats alongside matrices
+
 	Returns:
 		tuple: (submat, background_freq) by default. If return_stats=True,
 			   returns (submat, background_freq, stats_dict).
 	"""
 	cols = 'query,target,fident,alnlen,mismatch,gapopen,qstart,qend,tstart,tend,evalue,bits,qaln,taln'.split(',')
 	submat = np.zeros((len(char_set), len(char_set)))
-	background_freq = np.zeros(len(char_set))
+	background_freq = np.ones(len(char_set)) if bg_mode == 'uniform' else np.zeros(len(char_set))
 	seqcount = 0
 	all_processed_seqs = set()
 	files_processed = 0
@@ -500,29 +543,59 @@ def compute_pair_counts_and_bg(
 			print(f"Warning: Could not read {rep}: {exc}")
 			continue
 
+		if weight_mode == 'henikoff':
+			# Henikoff-style neighborhood weights: w(a) = 1 / (1 + |N(a)|), where
+			# N(a) collects accessions with sequence identity >= henikoff_tau in
+			# any alignment row (both directions). Sequences absent from the
+			# neighborhood get w = 1.
+			adj = {}
+			for qi, ti, fi in zip(aln_df['query'], aln_df['target'], aln_df['fident']):
+				if qi == ti or fi < henikoff_tau:
+					continue
+				qa, ta = str(qi).split('.')[0], str(ti).split('.')[0]
+				if qa == ta:
+					continue
+				adj.setdefault(qa, set()).add(ta)
+				adj.setdefault(ta, set()).add(qa)
+			all_acc = set(str(x).split('.')[0] for x in aln_df['query']) | set(str(x).split('.')[0] for x in aln_df['target'])
+			weights = {a: 1.0 / (1.0 + len(adj.get(a, ()))) for a in all_acc}
+		else:
+			weights = None
+
 		for q in aln_df['query'].unique():
 			for t in aln_df['target'].unique():
 				if q != t:
 					aln = aln_df[(aln_df['query'] == q) & (aln_df['target'] == t)]
-					if len(aln) > 0 and aln.fident.iloc[0] < fident_thresh:
-						aln = aln.iloc[0]
-						qaln = aln.qaln
-						taln = aln.taln
+					if pair_row == 'best' and len(aln) > 0:
+						row = aln.loc[aln['bits'].idxmax()]
+					elif len(aln) > 0:
+						row = aln.iloc[0]
+					else:
+						row = None
+					fval = float(row['fident']) if row is not None else -1.0
+					if row is not None and fval < fident_thresh and (fident_min is None or fval >= fident_min):
+						qaln = row.qaln
+						taln = row.taln
 						qaccession = q.split('.')[0]
 						taccession = t.split('.')[0]
 						if qaccession in encoded_df.index and taccession in encoded_df.index:
-							qz = str(encoded_df.loc[qaccession].seq[aln.qstart - 1:aln.qend])
-							tz = str(encoded_df.loc[taccession].seq[aln.tstart - 1:aln.tend])
+							qz = str(encoded_df.loc[qaccession].seq[row.qstart - 1:row.qend])
+							tz = str(encoded_df.loc[taccession].seq[row.tstart - 1:row.tend])
 
+							# Sequence weights: Henikoff-style 1/(1+|N|) when enabled.
+							w_q = weights[qaccession] if weights is not None else 1.0
+							w_t = weights[taccession] if weights is not None else 1.0
 							# Notebook behavior: count background frequencies once per accession globally.
 							if qaccession not in all_processed_seqs:
-								background_freq += np.array([qz.count(c) for c in char_set])
 								all_processed_seqs.add(qaccession)
-								seqcount += len(qz)
+								if bg_mode == 'accession':
+									background_freq += w_q * np.array([qz.count(c) for c in char_set])
+									seqcount += w_q * len(qz)
 							if taccession not in all_processed_seqs:
-								background_freq += np.array([tz.count(c) for c in char_set])
 								all_processed_seqs.add(taccession)
-								seqcount += len(tz)
+								if bg_mode == 'accession':
+									background_freq += w_t * np.array([tz.count(c) for c in char_set])
+									seqcount += w_t * len(tz)
 
 							if len(qz) == len(qaln.replace('-', '')) and len(tz) == len(taln.replace('-', '')):
 								qz_iter = iter(qz)
@@ -541,8 +614,9 @@ def compute_pair_counts_and_bg(
 								alnzip = [[a, b] for a, b in zip(qaln_ft2, taln_ft2) if a is not None and b is not None]
 								alnzip = np.array(alnzip)
 								if alnzip.size > 0:
-									# Repeated state pairs must each contribute a count.
-									np.add.at(submat_chunk, (alnzip[:, 0], alnzip[:, 1]), 1)
+									# Repeated state pairs must each contribute a (weighted) count.
+									cw = 0.5 * (w_q + w_t)
+									np.add.at(submat_chunk, (alnzip[:, 0], alnzip[:, 1]), cw)
 
 		submat += submat_chunk
 		files_processed += 1
@@ -1085,6 +1159,15 @@ def main():
 		raise ValueError('Convergence patience and minimum evidence must be positive')
 	if args.convergence_threshold <= 0 or (args.relative_convergence_threshold is not None and args.relative_convergence_threshold <= 0):
 		raise ValueError('Convergence thresholds must be positive')
+	if args.fident_min is not None and args.fident_min >= args.fident_thresh:
+		raise ValueError('--fident_min must be smaller than --fident_thresh (inclusive band [fident_min, fident_thresh)); '
+						 'use --fident_thresh > 1.0 to disable the upper bound')
+	if args.weight_mode == 'henikoff' and not (0.0 < args.henikoff_tau <= 1.0):
+		raise ValueError('--henikoff_tau must be in (0, 1]')
+	if args.pseudocount < 0:
+		raise ValueError('--pseudocount must be >= 0')
+	if args.scaling_factor <= 0:
+		raise ValueError('--scaling_factor must be > 0')
 
 	if args.plot and not args.monitor_convergence:
 		args.monitor_convergence = True
@@ -1199,6 +1282,11 @@ def main():
 		char_set,
 		char_position_map,
 		fident_thresh=args.fident_thresh,
+		fident_min=args.fident_min,
+		pair_row=args.pair_row,
+		weight_mode=args.weight_mode,
+		henikoff_tau=args.henikoff_tau,
+		bg_mode=args.bg_mode,
 		update_interval=args.update_interval,
 		aln_limit=args.aln_limit,
 		monitor=monitor,
@@ -1238,7 +1326,7 @@ def main():
 		print("Background frequencies are all zero. Cannot compute log-odds matrix.")
 		sys.exit(1)
 	background_freq = background_freq / np.sum(background_freq)
-	log_odds = compute_log_odds_from_counts(pair_counts, background_freq)
+	log_odds = compute_log_odds_from_counts(pair_counts, background_freq, pseudocount=args.pseudocount)
 	# Save MAFFT matrix
 	if args.mafftmat is None:
 		args.mafftmat = args.modelname + '_mafftmat.mtx'
@@ -1260,7 +1348,7 @@ def main():
 	raxmlmat_path = os.path.join(outdir_base, args.submat)
 
 	# Compute RAxML-compatible matrix
-	raxml_matrix, char_freqs = compute_raxml_compatible_matrix(pair_counts, background_freq , raxml_charset, raxml_char_position_map, scaling_factor=1.0)
+	raxml_matrix, char_freqs = compute_raxml_compatible_matrix(pair_counts, background_freq , raxml_charset, raxml_char_position_map, pseudocount=args.pseudocount, scaling_factor=args.scaling_factor)
 	# Output RAxML matrix
 	assert len(raxml_charset) == len(char_set), "RAxML character set length mismatch"
 	output_raxml_matrix(raxml_matrix, char_freqs, raxmlmat_path)
@@ -1299,6 +1387,16 @@ def main():
 	metrics_payload['counting_method'] = 'headerless_all_pair_occurrences_v2'
 	metrics_payload['alignment_seed'] = args.alignment_seed
 	metrics_payload['available_alignment_files'] = len(alnfiles)
+	metrics_payload['compilation_params'] = {
+		'fident_min': args.fident_min,
+		'fident_thresh': args.fident_thresh,
+		'pair_row': args.pair_row,
+		'weight_mode': args.weight_mode,
+		'henikoff_tau': args.henikoff_tau,
+		'bg_mode': args.bg_mode,
+		'pseudocount': args.pseudocount,
+		'scaling_factor': args.scaling_factor,
+	}
 
 	if args.metrics_json is not None:
 		metrics_dir = os.path.dirname(args.metrics_json)

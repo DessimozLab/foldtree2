@@ -361,6 +361,78 @@ root is a distance origin, not an extra node with an invented posterior.
 Nodes and columns from different alignments/trees are not automatically paired.
 Use new output directories when the reconstruction protocol changes.
 
+## Masked-leaf prediction
+
+The separate masked-leaf benchmark tests recovery of known native-alignment
+characters. By default it selects 5% of columns with at least five observed
+leaves, masks one randomly chosen observed leaf per selected column, and
+refits the topology, branch lengths and permitted model parameters on the
+masked alignment. With `--reference-topology`, it instead fixes the OMA AA
+reference topology shared across representations within each family, and
+refits only branch lengths and permitted model parameters on the masked data.
+The reference topology was inferred before masking and may have seen held-out
+AA characters. The alignment and empirical substitution matrix are also
+existing inputs prepared before masking. FT2-50 uses the matrix accepted
+without convergence.
+
+With the fitted tree/model fixed, it computes the conditional probability of
+each candidate leaf character from the per-site likelihoods and checks that
+the candidate likelihoods sum to the missing-state likelihood. Outputs
+include one row per held-out character, the full probability distribution,
+accuracy, log loss and an observed-other-leaf majority baseline. A seed and
+input/output hashes are recorded. Unless `--matched-sites` is supplied, the
+selected positions and alignments differ by representation, so comparisons
+are family-paired, not site-paired.
+
+```bash
+python scripts/benchmarks/masked_leaf_prediction.py \
+  --max-families 10 --mask-fraction 0.10 --threads 2 --reference-topology \
+  --outdir runs/local_benchmarks/masked_leaf_reference_10fam_10pct_20261124
+```
+
+Omit `--max-families` for all frozen families and use a new output directory.
+The [masked-leaf notebook](../foldtree2/notebooks/benchmarks/masked-leaf-prediction.ipynb)
+reads completed outputs and does not launch inference. The expanded pilot uses
+the first 10 sorted families, so its accuracy and calibration are illustrative,
+not cohort-wide.
+
+### Matched-residue calibration pilot
+
+For a stronger comparison, `--matched-sites --reference-topology` uses the
+existing controlled FoldMason corresponding-column alignments and selects the
+same leaf/column coordinates for every requested representation. Eligibility
+requires at least five leaves observed in **every** representation at a column;
+one jointly observed leaf is masked per selected column. All controlled input
+alignment hashes and shared coordinates are recorded in each stage. Use a
+separate output directory rather than mixing native and matched protocols.
+
+```bash
+python scripts/benchmarks/masked_leaf_prediction.py \
+  --max-families 10 --mask-fraction 0.10 --threads 2 \
+  --reference-topology --matched-sites \
+  --outdir runs/local_benchmarks/masked_leaf_matched_10fam_10pct_20261124
+```
+
+The executed [matched-leaf calibration notebook](../foldtree2/notebooks/benchmarks/matched-leaf-calibration.ipynb)
+checks exact target matching, source column anchors, hashes and fixed topologies.
+It reports raw entropy (bits), entropy/log2(K), confidence, accuracy, signed
+confidence gaps, five-bin ECE, log loss (nats), and loss relative to an
+other-leaf column-frequency predictor with add-one smoothing over K states.
+Means weight families equally; paired uncertainty uses 5,000 whole-family
+bootstrap draws, not independent-site resampling. Intervals are exploratory
+and not corrected for multiple comparisons.
+
+The completed pilot has 418 identical targets per alphabet (2,926 predictions,
+70 fits). FT2-40 versus FT2-20 has lower normalized entropy but higher raw
+entropy and lower maximum confidence: the normalization changes the apparent
+sharpness. Its accuracy difference is -2.33 percentage points, with an
+exploratory 95% paired interval of [-8.98, +4.10], so worse recovery is not
+established. Its raw log loss is higher, but its improvement over its own
+smoothed-column baseline is larger. Neither result makes different alphabet
+tasks interchangeable or proves ancestral overconfidence. The nonrandom
+10-family sample, pre-mask topology/alignment/model inputs and accepted
+nonconverged FT2-50 matrix remain limitations.
+
 ## Wider information benchmark
 
 For the integrated comparison (3Di is required, not an optional baseline):

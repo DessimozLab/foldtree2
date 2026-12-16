@@ -15,7 +15,7 @@ structural biology domain knowledge for effective protein structure modeling.
 
 Example:
 	>>> # Contact map reconstruction with pLDDT masking
-	>>> edge_loss, logit_loss = recon_loss_diag(
+	>>> edge_loss, disto_loss = recon_loss_diag(
 	...     data, edge_index, decoder, plddt=True, plddt_thresh=0.3
 	... )
 	>>> # Backbone angle reconstruction
@@ -363,6 +363,7 @@ def recon_loss_diag(
 	nbins: int = 8,
 	plddt_thresh: float = 0.3,
 	normalize: bool = False,
+	min_seq_sep: int = 0,
 ) -> tuple[Tensor, Tensor]:
 	"""Contact map reconstruction loss with diagonal removal and quality masking.
 	
@@ -395,7 +396,10 @@ def recon_loss_diag(
 			If None, uses res[1]. If provided, uses res[key].
 		nbins (int, optional): Number of bins for distogram loss. Default: 8.
 		plddt_thresh (float, optional): Minimum pLDDT for masking. Default: 0.3.
-		normalize (bool, optional): If True, normalize the loss by the number of residues. Default: False.
+		normalize (bool, optional): If True, divide edge and disto terms by the batch
+		residue count n_res (same semantics as recon_loss_diag_with_regs). CE-based
+		losses (aa/ss) are already per-residue means and are not affected.
+		Default: False.
 	Returns:
 		tuple[torch.Tensor, torch.Tensor]: (edge_loss, distogram_loss)
 			- edge_loss: Binary cross-entropy loss for edge existence prediction
@@ -423,7 +427,20 @@ def recon_loss_diag(
 	# Remove self-loops (diagonal entries) from positive edges
 	# Residues always "contact" themselves, so these are uninformative
 	pos_edge_index = pos_edge_index[:, pos_edge_index[0] != pos_edge_index[1]]
-	res = decoder(data, pos_edge_index)
+
+	# P1-1: sequence-local supervision filter. When min_seq_sep > 0, positive
+	# supervision (edge BCE + disto) covers only pairs with |i-j| > min_seq_sep;
+	# trivial sequence neighbors (~11-22% of CB-CB<8A edges have |i-j|<=2) no
+	# longer dilute the contact signal. Negative sampling still receives the
+	# FULL positive set so true contacts (incl. sequence-local ones) are never
+	# mislabeled as negatives; local NON-contacts stay eligible as negatives.
+	if min_seq_sep > 0:
+		_seq_sep = torch.abs(pos_edge_index[0] - pos_edge_index[1])
+		pos_sup = pos_edge_index[:, _seq_sep > min_seq_sep]
+	else:
+		pos_sup = pos_edge_index
+
+	res = decoder(data, pos_sup)
 	
 	#check if edge logits are present for distogram loss
 	disto_loss_neg = torch.tensor(0.0, device=data['res'].x.device)
@@ -439,12 +456,15 @@ def recon_loss_diag(
 	
 	if 'edge_logits' in res and res['edge_logits'] is not None:
 		#apply recon loss disto
-		disto_loss_pos = recon_loss_disto(data, res, pos_edge_index, plddt=plddt, key='edge_logits', no_bins=nbins , plddt_thresh=plddt_thresh)
+		# NOTE: edge_logits is aligned to the decoder input (pos_sup), so the
+		# disto term must index pos_sup — not the full pos_edge_index — or the
+		# per-edge CE gets a shape/content mismatch when min_seq_sep > 0.
+		disto_loss_pos = recon_loss_disto(data, res, pos_sup, plddt=plddt, key='edge_logits', no_bins=nbins , plddt_thresh=plddt_thresh)
 		# Distances are symmetric in (i, j), so supervise both directions.
 		disto_loss_pos = disto_loss_pos + recon_loss_disto(
 			data,
 			res,
-			pos_edge_index.flip(0),
+			pos_sup.flip(0),
 			plddt=plddt,
 			key='edge_logits',
 			no_bins=nbins,
@@ -452,18 +472,20 @@ def recon_loss_diag(
 		)
 
 	if plddt == True:
-		c1 = data['plddt'].x[pos_edge_index[0]].squeeze(1)
-		c2 = data['plddt'].x[pos_edge_index[1]].squeeze(1)
+		# Mask must index the SAME edge set as pos_loss (pos_sup-aligned).
+		c1 = data['plddt'].x[pos_sup[0]].squeeze(1)
+		c2 = data['plddt'].x[pos_sup[1]].squeeze(1)
 		c1 = c1 > plddt_thresh
 		c2 = c2 > plddt_thresh
 		mask = c1 & c2
 		mask = mask.squeeze(0)  # Ensure mask is 1D
 		pos_loss = pos_loss[mask]
-		pos_edge_index_filtered = pos_edge_index[:, mask]
+		pos_edge_index_filtered = pos_sup[:, mask]
 	else:
-		pos_edge_index_filtered = pos_edge_index
-	
-	pos_loss = pos_loss.mean()
+		pos_edge_index_filtered = pos_sup
+
+	# Guard fully-masked batches (mean of empty -> NaN); mirrors with_regs (losses.py ~723)
+	pos_loss = pos_loss.mean() if pos_loss.numel() > 0 else torch.tensor(0.0, device=data['res'].x.device)
 	
 	neg_edge_index = batched_negative_sampling(pos_edge_index, data['res'].batch , force_undirected = True)
 	
@@ -502,7 +524,20 @@ def recon_loss_diag(
 		)
 
 
-	return poslossmod*pos_loss.mean() + neglossmod*neg_loss.mean(), disto_loss_pos.mean() * poslossmod + disto_loss_neg.mean() * neglossmod
+	neg_loss_mean = neg_loss.mean() if neg_loss.numel() > 0 else torch.tensor(0.0, device=data['res'].x.device)
+
+	edge_total = poslossmod * pos_loss + neglossmod * neg_loss_mean
+	disto_total = disto_loss_pos.mean() * poslossmod + disto_loss_neg.mean() * neglossmod
+
+	# P0-6: make `normalize` real — mirrors recon_loss_diag_with_regs semantics
+	# (edge/disto divided by the batch residue count). CE-based losses (AA/SS) are
+	# already per-residue means and are NOT divided here.
+	if normalize:
+		n_res = max(int(data['res'].x.size(0)), 1)
+		edge_total = edge_total / n_res
+		disto_total = disto_total / n_res
+
+	return edge_total, disto_total
 
 
 
@@ -642,6 +677,7 @@ def recon_loss_diag_with_regs(
 	nbins=8,
 	plddt_thresh=0.3,
 	normalize=False,
+	min_seq_sep: int = 0,
 	# regularizer controls
 	reg_config: Optional[dict] = None,
 	latent_key: Optional[str] = None,
@@ -650,11 +686,17 @@ def recon_loss_diag_with_regs(
 	"""
 	original sampled reconstruction loss with optional regularizers added.
 
+	min_seq_sep > 0 restricts POSITIVE supervision (edge BCE + disto) to pairs
+	with |i-j| > min_seq_sep (P1-1: sequence-local edges are geometrically
+	trivial and dilute the contact signal). Negative sampling still receives the
+	FULL positive set so true local contacts are never mislabeled as negatives.
+	Default 0 = no filtering (backward compatible).
+
 	Returns:
 	  if return_components=False:
-		  (edge_total, disto_total)
+		(edge_total, disto_total)
 	  if return_components=True:
-		  (edge_total, disto_total, components_dict)
+		(edge_total, disto_total, components_dict)
 	"""
 	if reg_config is None:
 		reg_config = {}
@@ -673,8 +715,15 @@ def recon_loss_diag_with_regs(
 	# Remove diagonal entries from positives
 	pos_edge_index = pos_edge_index[:, pos_edge_index[0] != pos_edge_index[1]]
 
+	# P1-1: sequence-local supervision filter (mirrors recon_loss_diag).
+	if min_seq_sep > 0:
+		_seq_sep = torch.abs(pos_edge_index[0] - pos_edge_index[1])
+		pos_sup = pos_edge_index[:, _seq_sep > min_seq_sep]
+	else:
+		pos_sup = pos_edge_index
+
 	# Positive pass
-	res_pos = decoder(data, pos_edge_index)
+	res_pos = decoder(data, pos_sup)
 
 	disto_loss_pos = torch.tensor(0.0, device=device)
 	disto_loss_neg = torch.tensor(0.0, device=device)
@@ -688,17 +737,18 @@ def recon_loss_diag_with_regs(
 	pos_loss_vec = -torch.log(pos + EPS)
 
 	if 'edge_logits' in res_pos and res_pos['edge_logits'] is not None:
+		# NOTE: edge_logits is aligned to the decoder input (pos_sup).
 		disto_loss_pos = recon_loss_disto(
 			data,
 			res_pos,
-			pos_edge_index,
+			pos_sup,
 			plddt=plddt,
 			key='edge_logits',
 			no_bins=nbins,
 			plddt_thresh=plddt_thresh,
 		)
 		#add the complement
-		rev_pos = pos_edge_index.flip(0)
+		rev_pos = pos_sup.flip(0)
 		disto_loss_pos = disto_loss_pos + recon_loss_disto(
 			data, 
 			res_pos,
@@ -710,14 +760,15 @@ def recon_loss_diag_with_regs(
 		)
 
 	if plddt:
-		c1 = data['plddt'].x[pos_edge_index[0]].squeeze(1) > plddt_thresh
-		c2 = data['plddt'].x[pos_edge_index[1]].squeeze(1) > plddt_thresh
+		# Mask must index the SAME edge set as pos (pos_sup-aligned).
+		c1 = data['plddt'].x[pos_sup[0]].squeeze(1) > plddt_thresh
+		c2 = data['plddt'].x[pos_sup[1]].squeeze(1) > plddt_thresh
 		pos_mask = (c1 & c2).squeeze(0) if (c1 & c2).dim() > 1 else (c1 & c2)
 		pos_loss_vec = pos_loss_vec[pos_mask]
-		pos_edge_index_filtered = pos_edge_index[:, pos_mask]
+		pos_edge_index_filtered = pos_sup[:, pos_mask]
 		pos_filtered = pos[pos_mask]
 	else:
-		pos_edge_index_filtered = pos_edge_index
+		pos_edge_index_filtered = pos_sup
 		pos_filtered = pos
 
 	pos_loss = pos_loss_vec.mean() if pos_loss_vec.numel() > 0 else torch.tensor(0.0, device=device)
@@ -1011,10 +1062,15 @@ def prody_reconstruction_loss(
 
 def aa_reconstruction_loss(x, recon_x , normalize = False , label_smoothing = 0.1):
 	"""Compute amino acid sequence reconstruction loss.
-	
+
 	This loss trains the decoder to reconstruct amino acid identities from
 	latent structural encodings. It uses cross-entropy between predicted
 	logits and ground truth one-hot amino acid labels.
+
+	Note on `normalize`: cross-entropy with reduction='mean' is already a
+	per-residue mean, so `normalize=True` is a NO-OP here (kept for call-site
+	compatibility). Only the edge/disto terms in recon_loss_diag* are divided
+	by n_res when normalize=True.
 	
 	Args:
 		x (torch.Tensor): Ground truth amino acid one-hot encodings, shape (N, 20).
@@ -1283,7 +1339,9 @@ def recon_loss_disto(data , res , edge_index: Tensor,  plddt = True  , nclamp = 
 		mask = c1 & c2
 		mask = mask.squeeze(1)  # Ensure mask is 1D
 		disto_loss = disto_loss[mask]
-	disto_loss = disto_loss.mean()
+	# Guard empty edge sets (e.g. P1-1 filter empties pos_sup, or a fully-masked
+	# plddt batch): mean of empty -> NaN, so return 0.0 like the edge-loss guards.
+	disto_loss = disto_loss.mean() if disto_loss.numel() > 0 else torch.tensor(0.0, device=logits.device)
 	return disto_loss
 
 def distogram_loss(

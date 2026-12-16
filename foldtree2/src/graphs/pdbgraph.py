@@ -596,7 +596,7 @@ class PDB2PyG:
 
 		step_log("start", "get_sliding_window")
 		window = self.get_sliding_window(len(chain), window = 2)
-		window_rev = backbone.T
+		window_rev = window.T  # P1-5 fix: was `backbone.T` (the reverse-adjacency, a different feature); mk2 semantics = window transpose
 		step_log("end", "get_sliding_window")
 
 		step_log("start", "get_positional_encoding")
@@ -628,7 +628,7 @@ class PDB2PyG:
 		contact_points = sparse.csr_matrix(contact_points)
 		
 		backbone = sparse.csr_matrix(backbone)
-		backbone_rev = sparse.csr_matrix(backbone)
+		backbone_rev = sparse.csr_matrix(backbone_rev)  # P1-5 fix: was csr(backbone) AFTER backbone was overwritten, so rev==fwd; use the dense reverse matrix from get_backbone
 
 		window = sparse.csr_matrix(window)
 		window_rev = sparse.csr_matrix(window_rev)
@@ -2006,9 +2006,25 @@ class StructureDataset(Dataset):
 		self.h5dataset = h5dataset
 
 		if type(h5dataset) == str:
+			self._h5path = h5dataset
 			self.h5dataset = h5py.File(h5dataset, 'r')
+			self._handle_pid = os.getpid()
+		else:
+			self._h5path = None
 		self.structlist = list(self.h5dataset['structs'].keys())
-	
+
+	def _ensure_worker_handle(self):
+		# HDF5 handles are not fork-safe: forked DataLoader workers inherit a
+		# shared file handle that corrupts/crashes on concurrent reads. Reopen
+		# the file once per worker process instead.
+		if self._h5path is not None and getattr(self, '_handle_pid', None) != os.getpid():
+			try:
+				self.h5dataset.close()
+			except Exception:
+				pass
+			self.h5dataset = h5py.File(self._h5path, 'r')
+			self._handle_pid = os.getpid()
+
 	def __iter__(self):
 		for idx in range(len(self)):
 			yield self[idx]
@@ -2017,6 +2033,7 @@ class StructureDataset(Dataset):
 		return len(self.structlist)
 
 	def __getitem__(self, idx):
+		self._ensure_worker_handle()
 		if type(idx) == str:
 			f = self.h5dataset['structs'][idx]
 		else:

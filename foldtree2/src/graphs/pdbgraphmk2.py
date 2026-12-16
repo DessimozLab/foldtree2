@@ -382,7 +382,15 @@ def _write_heterodata_group(structs_group, hetero_data):
 
 
 class PDB2PyG:
-    def __init__(self, aapropcsv: Optional[str] = None):
+    def __init__(self, aapropcsv: Optional[str] = None, pe_base: float = 10.0):
+        # P1-7: base of the positional-encoding wavelength ladder. Default 10.0
+        # matches every existing h5 build (positions features are baked into the
+        # datasets); an A/B with base=10000 (standard Transformer convention)
+        # requires REBUILDING the positions feature of the dataset — encoders and
+        # inference converters must then share the same base.
+        if pe_base <= 1.0:
+            raise ValueError(f'pe_base must be > 1.0 (got {pe_base})')
+        self.pe_base = float(pe_base)
         self.aapropcsv = resolve_aapropcsv_path(aapropcsv)
         aaproperties = pd.read_csv(self.aapropcsv, header=0)
         colmap = {aaproperties.columns[i]: i for i in range(len(aaproperties.columns))}
@@ -471,10 +479,12 @@ class PDB2PyG:
         return best
 
     @staticmethod
-    def get_positional_encoding(seq_len: int, d_model: int):
+    def get_positional_encoding(seq_len: int, d_model: int, base: float = 10.0):
         positional_encoding = np.zeros((seq_len, d_model), dtype=np.float32)
         position = np.arange(0, seq_len).reshape(-1, 1)
-        div_term = np.exp(np.arange(0, d_model, 2) * -(np.log(10.0) / d_model))
+        # P1-7: `base` parameterized (default 10.0 = historical behavior, all
+        # existing h5 builds). base=10000 is the standard Transformer ladder.
+        div_term = np.exp(np.arange(0, d_model, 2) * -(np.log(base) / d_model))
         positional_encoding[:, 0::2] = np.sin(position * div_term)
         positional_encoding[:, 1::2] = np.cos(position * div_term)
         return positional_encoding.astype(np.float32)
@@ -1029,7 +1039,7 @@ class PDB2PyG:
         angles = angles.dropna().reset_index(drop=True)
         angles = angles.drop(['Chain', 'Residue_Number', 'Residue_Name'], axis=1)
 
-        positional_encoding = self.get_positional_encoding(len(arr['ca']), 256)
+        positional_encoding = self.get_positional_encoding(len(arr['ca']), 256, base=self.pe_base)
         angles_with_pe = pd.concat([angles, pd.DataFrame(positional_encoding)], axis=1)
 
         aa = np.array(angles.iloc[:, -20:], dtype=np.float32)
