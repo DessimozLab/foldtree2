@@ -480,6 +480,16 @@ bond-class recovery (disulfide/pi-stacking).
       Per the Tier-1 deferral above, the GPU smoke should run
       **Tier-2 only** (`--bond-channel-recovery`, sidechain flag off);
       Tier-1 wiring is already proven by the CPU smoke + unit tests.
+- [ ] Possible follow-up (note only, user 2026-12-16 - NOT scheduled):
+      Tier-2 channel expansion. The bond head is channel-generic
+      (BOND_CHANNEL_COLS covers all six mk2 types); adding hbond (18.7% of
+      contact edges - dense signal vs disulfide's 0.03%) and ionic (0.86%)
+      would be wiring-only (~10 lines: channel-selection knob). peptide /
+      contact excluded deliberately (sequence-adjacency-trivial / duplicate
+      of the binary head). Decide after the 2-channel run: if disulfide/pi
+      signal moves, expansion is free; if flat, dense hbond is the
+      diagnostic (sparsity vs latent bottleneck). Requires Phase-C mk2
+      data.
 - [ ] Phase C note: these terms REQUIRE mk2-built data (legacy h5 lacks the
       stores -> terms idle). Phase C rebuild remains gated on ①② results.
 
