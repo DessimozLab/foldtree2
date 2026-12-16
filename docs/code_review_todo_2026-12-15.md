@@ -189,6 +189,14 @@ apply to any future run, notebook or script.
       feature into a new h5 (features are baked in); encoders + inference
       converters must share the base. Legacy pdbgraph.py/pdbgraph_polars.py
       untouched (out of mk2 scope). Actual A/B run still pending a rebuilt dataset.
+      **A/B REJECTED 2026-12-16 (user decision) — finding #18 closed won't-test.**
+      Rationale: at d_model=256, base=10000 spreads the channel wavelengths over
+      ~6 to ~61,000 residues, so most channels are near-constant across 100–1000
+      residue chains (effective PE dimensionality shrinks); base=10 keeps all 128
+      pairs inside the ~6–62 residue band, i.e. tuned to protein scale. The
+      "standard Transformer ladder" argument is an NLP scale transfer with no
+      evidence for structure encoders. Parameterization stays (default 10.0 is
+      byte-identical); no dataset rebuild planned for this.
 - [x] **P1-8. plddt semantics.** `plddt = CA B-factor/100` (`mk2:1095`): confirm the
       training set is AF2-derived (then threshold 0.3 is fine); flag/exclude
       experimental structures if mixed in. (#18)
