@@ -99,7 +99,9 @@ def compute_d3_recovery_losses(args, data, z, out, edge_index,
             # not observations - extend the AA-type mask so they are skipped.
             chi_mask = ref['chi_mask'] & (true_chi.norm(dim=-1) > 0)
             # cb_dir GT: CA->CB unit vector rotated into the local frame.
-            ca = data['coords'].x.float()[:, 1, :]
+            # coords (N,3) = CA positions (mk2 builds it from arr['ca']);
+            # R_true (N,3,3) is a separate store mapping local->global.
+            ca = data['coords'].x.float()
             cb_vec = data['cbcoords'].x.float() - ca
             cb_global = cb_vec / (cb_vec.norm(dim=-1, keepdim=True) + 1e-8)
             r_true = data['R_true'].x.float()
@@ -134,7 +136,15 @@ def compute_d3_recovery_losses(args, data, z, out, edge_index,
         if (edge_index is not None and edge_attr is not None
                 and edge_attr.dim() == 2 and edge_attr.shape[1] >= 12):
             target_cols = [BOND_CHANNEL_COLS[name] for name in bond_head.channel_names]
-            targets = edge_attr[:, target_cols].float()
+            # mk2 builds contactPoints edge_attr via to_undirected(coalesce=sum)
+            # (pdbgraphmk2.py :1328): the directed edge list is merged pair-wise,
+            # so bond columns carry {0, 1, 2} (2.0 = both directions met the
+            # criterion) and col 0 is 2x the true distance. BCE targets must be
+            # binary -> threshold. Verified on the scratch subset 2026-12-16.
+            targets = (edge_attr[:, target_cols] > 0.5).float()
+            # Distance stays on the coalesced scale: uniform across all
+            # contactPoints rows and the head is a learned MLP - halving it
+            # would hard-code an assumption about edge-list symmetry.
             dist = edge_attr[:, 0].float()
             logits = bond_head(z.float(), edge_index, dist)
             raw_loss, bond_diag = bond_channel_loss(logits, targets)

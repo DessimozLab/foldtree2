@@ -430,6 +430,23 @@ bond-class recovery (disulfide/pi-stacking).
   zero-slot fraction 53.9% (~1.84 valid slots/residue — matches AA-type
   averages + PDB-resolution gaps; the extended mask handles them).
   peptide+contact rates sum to exactly 1.0 (mutually exclusive ✓).
+- Data-semantics findings (CPU smoke, 2026-12-16): (1) mk2 builds
+  contactPoints edge_attr via `to_undirected(coalesce=sum)`
+  (pdbgraphmk2.py :1328) — the directed edge list merges pair-wise, so
+  bond columns carry {0, 1, 2} (2.0 = both directions met the criterion;
+  peptide/contact/pi/ionic/disulfide are symmetric by construction -> all
+  positives 2.0; hbond is directional -> mixed 1.0/2.0) and col 0 is 2x
+  the true distance (verified: max 15.999 = 2x8.0 cutoff). Tier-2 now
+  binarizes targets with > 0.5 before BCE (unbinarized: pos_weight
+  halved, positive-gradient scale wrong, counts double-reported);
+  distance stays on the uniform coalesced scale (comment in code).
+  (2) Unit fixtures had fabricated a (N,3,3) `coords` layout — real
+  `coords` is (N,3) CA (mk2 :1177 `arr['ca']`) and `R_true` (N,3,3) is
+  its own store; helper + fixtures corrected against the scratch h5.
+  (3) Bonus Phase-C data point: the LEGACY pdbgraph reader reads the
+  mk2-built h5 byte-identically (same 27 node types, res.x 857, same
+  edge counts/positive totals) — reader compatibility confirmed
+  empirically, not just assumed.
 - Loss balancing decision: measured 1:3072 disulfide imbalance put the
   auto pos_weight (~3000/batch) against the original cap 50 -> positives
   only ~1.6% of edge gradient mass. Cap raised to 500 (positives ~14%,

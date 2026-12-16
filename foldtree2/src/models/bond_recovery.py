@@ -56,7 +56,10 @@ def bond_channel_loss(logits, targets, pos_weight_cap=500.0):
 
     Args:
         logits: (E, C) per-channel logits in the head's channel order.
-        targets: (E, C) float labels in {0, 1}, same channel order.
+        targets: (E, C) float labels in {0, 1}, same channel order. Must be
+            BINARY - mk2's coalesced bond columns carry 2.0 for mutual pairs
+            (to_undirected sum at pdbgraphmk2.py :1328); binarize with > 0.5
+            before calling.
         pos_weight_cap: cap on the auto pos_weight (neg/pos per channel).
             Measured on the 400-structure scratch mk2 subset (runs/d3_scratch_mk2/
             rarity_stats.json): disulfide ~1:3072 edges, pi_stacking ~1:470 -

@@ -53,11 +53,12 @@ def _mk_graph(n=14, n_edges=24, seed=0, edge_attr_12=True,
     for i, ch in enumerate(letters):
         aa[i, AA_ORDER.index(ch)] = 1.0
     data['AA'].x = aa
-    # coords (N,3,3) = [N, CA, C]; R_true (N,3,3) local->global
-    # (random rotations are fine - the losses only need finite tensors)
-    data['coords'].x = torch.randn(n, 3, 3, generator=g)
+    # coords (N,3) = CA positions; R_true (N,3,3) local->global
+    # (real layout, verified against the scratch mk2 h5 2026-12-16;
+    #  random rotations are fine - losses only need finite tensors)
+    data['coords'].x = torch.randn(n, 3, generator=g)
     data['R_true'].x = torch.randn(n, 3, 3, generator=g)
-    ca = data['coords'].x[:, 1, :]
+    ca = data['coords'].x
     if with_cb:
         data['cbcoords'].x = ca + 0.5 * torch.randn(n, 3, generator=g)
     if with_chi:
@@ -75,12 +76,15 @@ def _mk_graph(n=14, n_edges=24, seed=0, edge_attr_12=True,
     data[ET].edge_index = edge_index
     if edge_attr_12:
         ea = torch.rand(n_edges, 12, generator=g)
-        ea[:, 0] = 3.0 + 10.0 * torch.rand(n_edges, generator=g)  # distances
+        # col 0 on the coalesced (2x distance) scale, as stored by mk2
+        ea[:, 0] = 6.0 + 20.0 * torch.rand(n_edges, generator=g)
         ea[:, BOND_CHANNEL_COLS['disulfide']] = 0.0
         ea[:, BOND_CHANNEL_COLS['pi_stacking']] = 0.0
         pos = torch.randperm(n_edges, generator=g)[:3]
-        ea[pos, BOND_CHANNEL_COLS['disulfide']] = 1.0
-        ea[pos[:2], BOND_CHANNEL_COLS['pi_stacking']] = 1.0
+        # realistic coalesced values: 2.0 = mutual pair, 1.0 = one-directional
+        ea[pos[:2], BOND_CHANNEL_COLS['disulfide']] = 2.0
+        ea[pos[2:], BOND_CHANNEL_COLS['disulfide']] = 1.0
+        ea[pos[:2], BOND_CHANNEL_COLS['pi_stacking']] = 2.0
         data[ET].edge_attr = ea
     else:
         data[ET].edge_attr = torch.rand(n_edges, generator=g)  # legacy 1-D layout
@@ -160,13 +164,18 @@ def test_bond_flag_on_balanced_loss_and_grads():
     ea = data[ET].edge_attr
     logits = head(z, ei, ea[:, 0])
     assert logits.shape == (ei.shape[1], len(DEFAULT_BOND_CHANNELS))
-    targets = ea[:, [BOND_CHANNEL_COLS[c] for c in DEFAULT_BOND_CHANNELS]]
+    # loss contract: BINARY targets (mk2 coalesced cols carry 2.0 for mutual
+    # pairs - pdbgraphmk2.py :1328); callers binarize with > 0.5.
+    targets = (ea[:, [BOND_CHANNEL_COLS[c] for c in DEFAULT_BOND_CHANNELS]] > 0.5).float()
     loss, diag = bond_channel_loss(logits, targets)
     assert torch.isfinite(loss)
     assert diag['n_edges'] == ei.shape[1] and diag['pos_counts'] == [3.0, 2.0]
     _, bond, diag2 = compute_d3_recovery_losses(
         args, data, z, {}, ei, None, head, CPU, {})
     assert diag2['bond_active'] and torch.isfinite(bond)
+    # integration guard: the compute path must binarize the coalesced values
+    # (unbinarized it would report [5.0, 4.0] instead of [3.0, 2.0]).
+    assert diag2['bond_pos_counts'] == [3.0, 2.0]
     bond.backward()
     assert any(p.grad is not None for p in head.parameters())
 
