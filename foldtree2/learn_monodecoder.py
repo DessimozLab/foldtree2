@@ -926,21 +926,43 @@ if args.code_family_contrastive:
 
 print(f"Dataset split: {train_size} training samples, {val_size} validation samples")
 
-# PyG Data.pin_memory() always pins to device 0 regardless of pin_memory_device.
-# Only enable pin_memory when the training device is cuda:0 (or unspecified cuda).
-_dev = (args.device or '').strip()
-_pin_memory = _dev in ('', 'cuda', 'cuda:0')
-train_loader = DataLoader(train_dataset, batch_size=1 if args.preflight_only else args.batch_size,
-	shuffle=True, num_workers=0 if args.preflight_only else args.num_workers, pin_memory=_pin_memory)
-val_loader = DataLoader(val_dataset, batch_size=1, shuffle=False, num_workers=0, pin_memory=_pin_memory)
-data_sample = next(iter(train_loader))
-
-# Set device
+# Set device (resolved BEFORE the loaders: pin_memory correctness depends on it)
 if args.device:
 	device = torch.device(args.device)
 else:
 	device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 print(f"Using device: {device}")
+
+# Throughput fixes 2026-12-17 (bottleneck audit: cuda:1 util oscillated
+# 12%-94% in 3s samples while CPU sat at 7/32 load — pipeline starvation,
+# not compute-bound):
+# 1. pin_memory: torch's pin thread pins PyG batches via Data.pin_memory()
+#    with NO device argument (torch _utils/pin_memory.py hasattr branch), so
+#    host registration follows the thread's current device context, whose
+#    default is device 0 (root Qwen server — never touch). torch's
+#    pin_memory_device='cuda:1' does NOT fix this (the thread's set_device
+#    branch only matches bare 'cuda'). Setting the process current device to
+#    the TRAINING device before any iterator spawns makes pinning safe on
+#    any cuda:N.
+# 2. persistent_workers: 20 dataloader workers were torn down and respawned
+#    at EVERY epoch boundary. With persistent_workers, DataLoader.__iter__
+#    caches one iterator and _reset()s it across epochs — workers spawn once.
+# 3. val_loader was serial (bs=1, num_workers=0): ~1000 val structures
+#    one-at-a-time per epoch. Workers now pipeline the fetch; batch_size
+#    stays 1 because validate() averages per-BATCH (num_batches denominator)
+#    — bs=1 means per-structure weighting, and batching val would silently
+#    change the metric definition and break run comparability.
+if device.type == 'cuda' and torch.cuda.is_available():
+	torch.cuda.set_device(device)
+_pin_memory = device.type == 'cuda' and torch.cuda.is_available()
+_train_workers = 0 if args.preflight_only else args.num_workers
+_val_workers = 0 if args.preflight_only else 8
+train_loader = DataLoader(train_dataset, batch_size=1 if args.preflight_only else args.batch_size,
+	shuffle=True, num_workers=_train_workers, pin_memory=_pin_memory,
+	persistent_workers=_train_workers > 0)
+val_loader = DataLoader(val_dataset, batch_size=1, shuffle=False, num_workers=_val_workers,
+	pin_memory=_pin_memory, persistent_workers=_val_workers > 0)
+data_sample = next(iter(train_loader))
 
 # Get dimensions from data sample
 ndim = data_sample['res'].x.shape[1]
