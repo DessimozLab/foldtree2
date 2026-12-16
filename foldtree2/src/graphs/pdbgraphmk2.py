@@ -381,6 +381,65 @@ def _write_heterodata_group(structs_group, hetero_data):
     return True
 
 
+def _accumulate_schema(union, hetero_data):
+    """Merge one graph's node/edge types and feature dims into the schema union.
+
+    The union is written into the h5 root attrs at build time so datasets are
+    self-describing (data schema only: which edge/node types exist, feature
+    dims, converter identity, AA column order). Uniform dims per type assumed.
+    """
+    node_types = union.setdefault('node_types', {})
+    for node_type in hetero_data.node_types:
+        x = getattr(hetero_data[node_type], 'x', None)
+        if x is not None:
+            node_types[node_type] = int(x.shape[1])
+    edge_types = union.setdefault('edge_types', {})
+    for edge_type in hetero_data.edge_types:
+        name = f'{edge_type[0]}_{edge_type[1]}_{edge_type[2]}'
+        entry = edge_types.setdefault(name, {})
+        store = hetero_data[edge_type]
+        edge_index = getattr(store, 'edge_index', None)
+        if edge_index is not None:
+            entry['edge_index_rank'] = int(edge_index.shape[0])
+        edge_attr = getattr(store, 'edge_attr', None)
+        if edge_attr is not None:
+            # legacy h5s store 1-D scalar edge_attr; the feature dim is 1 then
+            entry['edge_attr_dim'] = int(edge_attr.shape[1]) if edge_attr.ndim >= 2 else 1
+    return union
+
+
+def _seed_schema_union(h5file):
+    """Start from the union already declared in file attrs (resumed appends)."""
+    union = {}
+    if 'schema' not in h5file.attrs:
+        return union
+    raw = h5file.attrs['schema']
+    if isinstance(raw, bytes):
+        raw = raw.decode('utf-8')
+    try:
+        declared = json.loads(raw)
+        if declared.get('node_types'):
+            union['node_types'] = {nt: v['dim'] for nt, v in declared['node_types'].items()}
+        if declared.get('edge_types'):
+            union['edge_types'] = {k: dict(v) for k, v in declared['edge_types'].items()}
+    except (ValueError, TypeError, KeyError):
+        pass
+    return union
+
+
+def _write_schema_attrs(h5file, converter, union):
+    """Embed the data schema (JSON) in the h5 root attrs."""
+    schema = {
+        'schema_version': 1,
+        'converter': 'pdbgraphmk2',
+        'pe_base': getattr(converter, 'pe_base', None),
+        'aaindex': {str(k): int(v) for k, v in (getattr(converter, 'aaindex', {}) or {}).items()},
+        'node_types': {nt: {'dim': int(dim)} for nt, dim in union.get('node_types', {}).items()},
+        'edge_types': {name: dict(entry) for name, entry in union.get('edge_types', {}).items()},
+    }
+    h5file.attrs['schema'] = json.dumps(schema, sort_keys=True)
+
+
 class PDB2PyG:
     def __init__(self, aapropcsv: Optional[str] = None, pe_base: float = 10.0):
         # P1-7: base of the positional-encoding wavelength ladder. Default 10.0
@@ -406,6 +465,18 @@ class PDB2PyG:
         self.colmap = colmap
         self.aaindex = aaindex
         self.revmap_aa = {v: k for k, v in aaindex.items()}
+
+    def static_schema(self):
+        """Converter identity for built datasets (data schema, not network
+        architecture): pe_base and AA column order. Per-struct node/edge dims
+        are accumulated by store_pyg/store_pyg_mp_pool into the h5 'schema'
+        attr; readers expose everything via StructureDataset.schema."""
+        return {
+            'schema_version': 1,
+            'converter': 'pdbgraphmk2',
+            'pe_base': self.pe_base,
+            'aaindex': {str(k): int(v) for k, v in self.aaindex.items()},
+        }
 
     @staticmethod
     def read_structure(path: Union[str, bytes, bytearray]) -> gemmi.Structure:
@@ -1293,12 +1364,14 @@ class PDB2PyG:
             completed_paths = {os.path.abspath(path) for path in payload.get('completed', [])}
         with h5py.File(filename, mode=output_mode) as f:
             structs_group = f.require_group('structs')
+            schema_union = _seed_schema_union(f)
             for pdb_file in tqdm.tqdm(pdbfiles):
                 try:
                     hetero_data = self.struct2pyg(pdb_file, **kwargs)
                     if hetero_data is None:
                         failed.append((pdb_file, 'No data returned'))
                         continue
+                    _accumulate_schema(schema_union, hetero_data)
                     _write_heterodata_group(structs_group, hetero_data)
                     completed_paths.add(os.path.abspath(pdb_file))
                     if checkpoint_manifest:
@@ -1307,6 +1380,8 @@ class PDB2PyG:
                     failed.append((pdb_file, str(e)))
                     if verbose:
                         print(traceback.format_exc())
+            if schema_union:
+                _write_schema_attrs(f, self, schema_union)
         if verbose:
             print(f'Successfully stored {len(pdbfiles) - len(failed)}/{len(pdbfiles)} structures')
         return failed
@@ -1337,6 +1412,7 @@ class PDB2PyG:
 
         with h5py.File(filename, mode=output_mode) as f:
             structs_group = f.require_group('structs')
+            schema_union = _seed_schema_union(f)
             pool = ctx.Pool(
                 processes=ncpu,
                 initializer=_init_pdb2pyg_worker,
@@ -1357,6 +1433,7 @@ class PDB2PyG:
                         log_event('no_data', pdb_file)
                         continue
                     try:
+                        _accumulate_schema(schema_union, hetero_data)
                         _write_heterodata_group(structs_group, hetero_data)
                         successful_count += 1
                         completed_paths.add(os.path.abspath(pdb_file))
@@ -1371,6 +1448,9 @@ class PDB2PyG:
             finally:
                 pool.close()
                 pool.join()
+
+            if schema_union:
+                _write_schema_attrs(f, self, schema_union)
 
         if debug_log is not None:
             debug_log.close()
@@ -1429,6 +1509,45 @@ class StructureDataset(Dataset):
 
     def __len__(self):
         return len(self.structlist)
+
+    @property
+    def schema(self):
+        """Data schema of the backing h5 (node/edge types + feature dims, plus
+        aaindex/pe_base when declared by a mk2 build). Files built before schema
+        embedding (e.g. legacy pdbgraph builds) fall back to inferring the
+        structure from the first struct; dims are uniform across structs."""
+        cached = getattr(self, '_schema_cache', None)
+        if cached is not None:
+            return cached
+        raw = self.h5dataset.attrs['schema'] if 'schema' in self.h5dataset.attrs else None
+        if raw is not None:
+            if isinstance(raw, bytes):
+                raw = raw.decode('utf-8')
+            self._schema_cache = json.loads(raw)
+            return self._schema_cache
+        node_types, edge_types = {}, {}
+        if self.structlist:
+            f = self.h5dataset['structs'][self.structlist[0]]
+            if 'node' in f:
+                for nt in f['node'].keys():
+                    if 'x' in f['node'][nt]:
+                        node_types[nt] = {'dim': int(f['node'][nt]['x'].shape[1])}
+            if 'edge' in f:
+                for en in f['edge'].keys():
+                    entry = {}
+                    if 'edge_index' in f['edge'][en]:
+                        entry['edge_index_rank'] = int(f['edge'][en]['edge_index'].shape[0])
+                    if 'edge_attr' in f['edge'][en]:
+                        attr = f['edge'][en]['edge_attr']
+                        entry['edge_attr_dim'] = int(attr.shape[1]) if attr.ndim >= 2 else 1
+                    edge_types[en] = entry
+        self._schema_cache = {
+            'schema_version': 0,
+            'converter': 'undeclared (inferred from contents)',
+            'node_types': node_types,
+            'edge_types': edge_types,
+        }
+        return self._schema_cache
 
     def __getitem__(self, idx):
         self._ensure_worker_handle()
@@ -1506,6 +1625,13 @@ class FoldcompStructureDataset(Dataset):
         self.persistent_db = bool(persistent_db)
         self.persistent_window = max(1, int(persistent_window))
         self._getitem_buffer = OrderedDict()
+
+    @property
+    def schema(self):
+        """Converter identity schema (on-the-fly conversion has no h5 to embed
+        per-struct dims in); see StructureDataset.schema for the file-backed
+        variant with declared or inferred types/dims."""
+        return self.converter.static_schema()
 
     def __len__(self):
         return len(self.ids)
