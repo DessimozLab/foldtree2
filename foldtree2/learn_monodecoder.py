@@ -451,6 +451,16 @@ parser.add_argument('--aa-blosum-temperature', type=float, default=3.0,
 					help='P2-1: temperature for the BLOSUM62 soft-target matrix (higher = flatter targets; default 3.0)')
 parser.add_argument('--aa-rarity-alpha', type=float, default=0.0,
 					help='P2-1: per-residue rarity weighting exponent for the AA loss (0.0 = off; higher up-weights rare/diagnostic residues)')
+parser.add_argument('--code-family-contrastive', action='store_true',
+					help='P2-3: family-aware (OMA-group) code-distinguishability loss on soft code usage; requires --oma-group-map; default off = zero behaviour change')
+parser.add_argument('--code-family-pull-weight', type=float, default=0.1,
+					help='P2-3: weight on the same-group code-usage pull term (mean L1; 0 = pull off)')
+parser.add_argument('--code-family-push-weight', type=float, default=0.1,
+					help='P2-3: weight on the different-group hinge push term (0 = push off)')
+parser.add_argument('--code-family-margin', type=float, default=0.25,
+					help='P2-3: L1 margin for the different-group push hinge (usage rows sum to 1; pairwise L1 in [0, 2])')
+parser.add_argument('--code-family-temperature', type=float, default=0.1,
+					help='P2-3: cosine-softmax temperature for soft code usage (lower = sharper; hard discretization is untouched)')
 parser.add_argument('--recon-reg-w-embed-norm', type=float, default=1e-4,
 					help='Weight for embedding norm regularizer in regularized recon loss (default: 1e-4)')
 parser.add_argument('--recon-reg-w-embed-smooth', type=float, default=1e-3,
@@ -878,6 +888,20 @@ if args.oma_group_map:
 train_dataset, val_dataset = held_out_split(struct_dat, args.val_split, args.val_seed, group_ids=group_ids)
 train_size, val_size = len(train_dataset), len(val_dataset)
 
+# P2-3: family-aware code-distinguishability loss (default OFF; zero behaviour change when off).
+# Wraps ONLY the train dataset so each sample carries a graph-level family_idx
+# (OMA group id, -1 = singleton). Reuses the --oma-group-map loaded above (P1-3).
+if args.code_family_contrastive:
+	if group_ids is None:
+		raise SystemExit('--code-family-contrastive requires --oma-group-map (accession -> OMA-group TSV)')
+	if not isinstance(train_dataset, torch.utils.data.Subset):
+		raise SystemExit('P2-3 internal: held_out_split did not return a Subset for train_dataset')
+	from foldtree2.src.losses.code_family import FamilyIdxWrapper
+	_family_gids = [group_ids[i] for i in train_dataset.indices]
+	_family_n = sum(1 for g in _family_gids if g is not None)
+	train_dataset = FamilyIdxWrapper(train_dataset, _family_gids)
+	print(f'P2-3 code-family contrastive ON: {_family_n}/{len(_family_gids)} train structures have an OMA group (rest singletons)')
+
 print(f"Dataset split: {train_size} training samples, {val_size} validation samples")
 
 # PyG Data.pin_memory() always pins to device 0 regardless of pin_memory_device.
@@ -1018,21 +1042,24 @@ if getattr(args, 'aa_soft_targets', 'none') == 'blosum':
 # Initialize uncertainty weighting if requested
 if args.use_uncertainty_weighting:
 	print("Initializing uncertainty weighting...")
+	_uw_tasks = [
+		'aa_loss',
+		'edge_loss',
+		'vq_loss',
+		'fft2_loss',
+		'angles_loss',
+		'ss_loss',
+		'logit_loss',
+		'fape_loss',
+		'lddt_loss',
+		'delta_loss',
+		'quat_geo_loss',
+		'quat_angle_loss',
+	]
+	if args.code_family_contrastive:
+		_uw_tasks.append('code_family_loss')  # P2-3: 13th slot only when the flag is on
 	uncertainy_weighting = UncertaintyWeighting(
-		task_names=[
-			'aa_loss',
-			'edge_loss',
-			'vq_loss',
-			'fft2_loss',
-			'angles_loss',
-			'ss_loss',
-			'logit_loss',
-			'fape_loss',
-			'lddt_loss',
-			'delta_loss',
-			'quat_geo_loss',
-			'quat_angle_loss',
-		],
+		task_names=_uw_tasks,
 		device=device
 	)
 	uncertainy_weighting = uncertainy_weighting.to(device)
@@ -1784,6 +1811,11 @@ for epoch in range(args.epochs):
 	total_quat_geo_loss = 0
 	total_quat_angle_loss = 0
 	
+	total_family_loss = 0
+	total_family_batches = 0
+	total_family_pairs_same = 0
+	total_family_pairs_diff = 0
+
 	for batch_idx, data in enumerate(tqdm.tqdm(train_loader, desc=f"Epoch {epoch+1}/{args.epochs}")):
 		data = data.to(device)
 
@@ -1928,6 +1960,23 @@ for epoch in range(args.epochs):
 					if args.quat_angle_weight > 0:
 						quat_angle_loss_val = quaternion_angle_loss(pred_q, true_q)
 
+				# P2-3: family-aware code-distinguishability term (flag-gated; constant zero when off)
+				familyloss = torch.tensor(0.0, device=device)
+				family_diag = {}
+				if args.code_family_contrastive:
+					from foldtree2.src.losses.code_family import code_family_term, get_codebook
+					familyloss, family_diag = code_family_term(
+						z, data['res'].batch, getattr(data, 'family_idx', None),
+						get_codebook(encoder.vector_quantizer),
+						temperature=args.code_family_temperature,
+						pull_weight=args.code_family_pull_weight,
+						push_weight=args.code_family_push_weight,
+						margin=args.code_family_margin,
+						device=device)
+					_n_fam_pairs = family_diag.get('n_same_pairs', 0) + family_diag.get('n_diff_pairs', 0)
+					if args.normalize_losses and args.use_uncertainty_weighting and _n_fam_pairs > 0:
+						active_losses.append(12)  # P2-3 = 13th UW slot
+
 				if args.use_weight_scheduler:
 					x_scale = loss_weight_scheduler(global_step, total_steps, schedule_type=args.loss_schedule_x, warmup_steps=loss_warmup_steps)
 					logit_scale = loss_weight_scheduler(global_step, total_steps, schedule_type=args.loss_schedule_logit, warmup_steps=loss_warmup_steps)
@@ -1963,7 +2012,7 @@ for epoch in range(args.epochs):
 							args.delta_weight * delta_loss,
 							args.quat_geo_weight * quat_geo_loss,
 							args.quat_angle_weight * quat_angle_loss_val,
-						]),
+						] + ([familyloss] if args.code_family_contrastive else [])),
 						active=active_losses if args.normalize_losses else None,
 					)
 				else:
@@ -1972,7 +2021,8 @@ for epoch in range(args.epochs):
 						current_fft2weight * fft2loss + current_angles_weight * angles_loss +
 						current_ss_weight * ss_loss + current_logitweight * distoloss +
 						args.lddt_weight * lddt_loss + args.fape_weight * fape_loss + args.delta_weight * delta_loss +
-						args.quat_geo_weight * quat_geo_loss + args.quat_angle_weight * quat_angle_loss_val
+						args.quat_geo_weight * quat_geo_loss + args.quat_angle_weight * quat_angle_loss_val +
+						familyloss
 					)
 				
 				# Scale loss by gradient accumulation steps
@@ -2099,6 +2149,23 @@ for epoch in range(args.epochs):
 				if args.quat_angle_weight > 0:
 					quat_angle_loss_val = quaternion_angle_loss(pred_q, true_q)
 
+			# P2-3: family-aware code-distinguishability term (flag-gated; constant zero when off)
+			familyloss = torch.tensor(0.0, device=device)
+			family_diag = {}
+			if args.code_family_contrastive:
+				from foldtree2.src.losses.code_family import code_family_term, get_codebook
+				familyloss, family_diag = code_family_term(
+					z, data['res'].batch, getattr(data, 'family_idx', None),
+					get_codebook(encoder.vector_quantizer),
+					temperature=args.code_family_temperature,
+					pull_weight=args.code_family_pull_weight,
+					push_weight=args.code_family_push_weight,
+					margin=args.code_family_margin,
+					device=device)
+				_n_fam_pairs = family_diag.get('n_same_pairs', 0) + family_diag.get('n_diff_pairs', 0)
+				if args.normalize_losses and args.use_uncertainty_weighting and _n_fam_pairs > 0:
+					active_losses.append(12)  # P2-3 = 13th UW slot
+
 			if args.use_weight_scheduler:
 				x_scale = loss_weight_scheduler(global_step, total_steps, schedule_type=args.loss_schedule_x, warmup_steps=loss_warmup_steps)
 				logit_scale = loss_weight_scheduler(global_step, total_steps, schedule_type=args.loss_schedule_logit, warmup_steps=loss_warmup_steps)
@@ -2133,7 +2200,7 @@ for epoch in range(args.epochs):
 						args.delta_weight * delta_loss,
 						args.quat_geo_weight * quat_geo_loss,
 						args.quat_angle_weight * quat_angle_loss_val,
-					]),
+					] + ([familyloss] if args.code_family_contrastive else [])),
 					active=active_losses if args.normalize_losses else None,
 				)
 			else:
@@ -2142,7 +2209,8 @@ for epoch in range(args.epochs):
 					current_fft2weight * fft2loss + current_angles_weight * angles_loss +
 					current_ss_weight * ss_loss + current_logitweight * distoloss +
 					args.fape_weight * fape_loss + args.lddt_weight * lddt_loss + args.delta_weight * delta_loss +
-					args.quat_geo_weight * quat_geo_loss + args.quat_angle_weight * quat_angle_loss_val
+					args.quat_geo_weight * quat_geo_loss + args.quat_angle_weight * quat_angle_loss_val +
+					familyloss
 				)
 			
 			loss = loss / args.gradient_accumulation_steps
@@ -2152,6 +2220,12 @@ for epoch in range(args.epochs):
 			optimizer.zero_grad(set_to_none=True)
 			continue
 		
+		# P2-3 metrics (family term is a constant zero when the flag is off)
+		total_family_loss += float(familyloss.item())
+		total_family_batches += 1
+		total_family_pairs_same += family_diag.get('n_same_pairs', 0)
+		total_family_pairs_diff += family_diag.get('n_diff_pairs', 0)
+
 		# Backward pass with gradient scaling
 		if args.mixed_precision and use_scaler:
 			scaler.scale(loss).backward()
@@ -2212,6 +2286,8 @@ for epoch in range(args.epochs):
 				nan_stop = True
 
 	denominator = len(train_loader)  # report total loss if not normalizing, otherwise report average loss
+	# P2-3: family-aware code loss average (constant 0.0 when the flag is off)
+	avg_family_loss = total_family_loss / max(total_family_batches, 1)
 
 	# Calculate average losses
 	avg_loss_x = total_loss_x / denominator
@@ -2258,6 +2334,8 @@ for epoch in range(args.epochs):
 		  f"VQ Loss: {avg_loss_vq:.4f}, FFT2 Loss: {avg_loss_fft2:.4f}")
 	print(f"  Train - Angles Loss: {avg_angles_loss:.4f}, SS Loss: {avg_ss_loss:.4f}, "
 		  f"Logit Loss: {avg_logit_loss:.4f}, lDDT Loss: {avg_lddt_loss:.4f}, FAPE Loss: {avg_fape_loss:.4f}, Delta Loss: {avg_delta_loss:.4f}")
+	if args.code_family_contrastive:
+		print(f"  Train - Family Loss: {avg_family_loss:.4f} (same-group pairs: {total_family_pairs_same}, diff-group pairs: {total_family_pairs_diff})")
 	print(f"  Val   - AA Loss: {val_metrics['val/aa_loss']:.4f}, Edge Loss: {val_metrics['val/edge_loss']:.4f}, "
 		  f"VQ Loss: {val_metrics['val/vq_loss']:.4f}, FFT2 Loss: {val_metrics['val/fft2_loss']:.4f}")
 	print(f"  Val   - AA Accuracy: {val_metrics.get('val/aa_accuracy', 0.0):.4%}")
@@ -2454,6 +2532,7 @@ if args.metrics_output:
 			'ss_loss': float(avg_ss_loss),
 			'logit_loss': float(avg_logit_loss),
 			'total_loss': float(avg_total_loss),
+			'code_family_loss': float(avg_family_loss),  # P2-3 (0.0 when the flag is off)
 		},
 		'validation': {k.replace('val/', ''): float(v) for k, v in final_metrics.items()},
 		'best_val_loss': float(best_loss),
