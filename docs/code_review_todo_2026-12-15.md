@@ -315,22 +315,51 @@ apply to any future run, notebook or script.
       negative); `+I` least harmful (dScore -6.20 at maxiterate 100/400/1000,
       -6.40 at 0); maxiterate dead (m100=m400=m1000 identical); +G4 on top of
       +I hurts (-7.16).
-- [ ] **F-2. Re-run notebook baseline after P0 fixes** to get clean val numbers and
-      a corrected contact-supervision comparison.
-      IN PROGRESS 2026-12-16: `runs/f2_40char_postfix/` — exact replica of
-      `baseline_40char_nb` protocol (ft2_train_half.h5, 40-char VQ, CNN seq
-      decoder + XSA, UW, EMA, seed 0/val 7, 40 epochs) on cuda:1, ~6 h.
-      ONE deliberate deviation: `normalize_losses: false` — the pre-fix loop
-      never passed `normalize=` to `recon_loss_diag_with_regs` (P0-6), so the
-      baseline's logged Edge/Logit numbers are RAW-scale (Logit pinned ~8.50
-      ~= 4*ln 8); false reproduces the baseline's effective numerics so the
-      trajectories compare 1:1 and the P1-2 acceptance (<8.3) is on-scale.
-      Rationale documented in the config header. Compare vs baseline_40char_nb:
-      val AA acc (best 97.0% ep10), edge 1.42->~1.02, Logit 8.50 flat.
+- [x] **F-2. Re-run notebook baseline after P0 fixes** — DONE 2026-12-16.
+      `runs/f2_40char_postfix/` completed 40/40 epochs (exit 0, no NaNs).
+      Exact replica of `baseline_40char_nb` protocol (ft2_train_half.h5,
+      40-char VQ, CNN seq decoder + XSA, UW, EMA, seed 0/val 7, 40 epochs,
+      cuda:1) with ONE deliberate deviation: `normalize_losses: false` — the
+      pre-fix loop never passed `normalize=` to `recon_loss_diag_with_regs`
+      (P0-6), so baseline Edge/Logit numbers are RAW-scale (Logit pinned
+      ~8.50 ~= 4*ln 8); false reproduces effective numerics for 1:1 trajectory
+      comparison (rationale in config header). RESULTS: P1-2 ACCEPTANCE
+      PASSED — Logit ~4.96-5.33 final vs baseline pinned 8.505 (accept < 8.3);
+      edge 1.42 -> 0.9457 (baseline final 1.075); val AA best 67.80% @ep10
+      (band 49-68%, final 57.5%); VQ ~0.062; best_val_loss 7.0075
+      (f2_40char_postfix_best_encoder.pt + final checkpoint). CAVEAT:
+      baseline_40char_nb numbers are CONTAMINATED — the P0-3 pre-fix notebook
+      trained on the full struct_dat (signature: val_aa 0.79 < train_aa 0.96;
+      val_acc 96.97% best @ep10 vs clean F-2 67.8%). F-2's held-out numbers
+      are the reference now.
 - [x] **F-3. Skill updated.** `references/training-losses.md` corrected
       (use_xsatransformer/use_cnn_decoder claim) + new
       `references/code-review-findings.md` with all 19 verified findings. Done
       2026-12-15.
+- [ ] **F-4. mk1 -> mk2 migration.** IN PROGRESS 2026-12-16 (user-directed).
+      Phase A DONE (`27bac12`): deleted dormant mk1-era scripts (learn_folding,
+      scaling_experiment x2, ddp_training) + dead pdbgraph_polars.py; doc refs
+      fixed. `learn_lightning.py` RETAINED pending doc decision — manuscript
+      methods §6.1 + training.md + conda post-link + the optuna_phylo benchmark
+      reference it as the "recommended trainer", though all current training
+      runs via learn_monodecoder. Phase B prep DONE (`2c60149` + schema
+      commit): (1) verified mk2 `StructureDataset` returns byte-identical
+      hetero graphs to legacy on legacy-built h5 (15 node / 10 edge types, all
+      tensors equal — an earlier "flat schema" read was a HeteroData.keys()
+      artifact); (2) ported fork-safe `_ensure_worker_handle` to the mk2
+      reader; (3) learn_monodecoder metadata decoupled — DEFAULT_DECODER_METADATA
+      constant (model-side metadata is write-only, but CNN_geo_Decoder(**cfg)
+      kwargs expansion still requires the key); (4) data schema now EMBEDDED in
+      mk2-built h5 root attrs (union of node/edge types + dims, aaindex,
+      pe_base, converter id — JSON) with a reader `.schema` property: declared
+      for mk2 builds, inferred for legacy files (verified on ft2_train_half:
+      res dim 857, 1-D scalar edge_attr per P1-4). P1-7 PE-base A/B CLOSED
+      won't-test (`3fcaaef`): base=10000 degenerates most PE channels at
+      protein scale. REMAINING: import flip (learn_monodecoder/makesubmat ->
+      mk2) GATED until after the promotion gate (D1+D2 on F-2 + running-queue
+      encoders) to keep comparability; Phase C dataset rebuild with mk2
+      (bond-type channels) = next training generation, invalidating 857-dim
+      encoders by design.
 
 ## Verified-good (no action)
 
