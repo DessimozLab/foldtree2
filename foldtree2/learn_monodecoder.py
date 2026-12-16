@@ -58,6 +58,19 @@ def compute_aa_reconstruction_accuracy(true_onehot, pred_logits):
 	return accuracy, correct_count, residue_count
 
 
+# Default decoder edge-type metadata. Formerly read from the legacy converter
+# (pdbgraph.PDB2PyG.metadata); declared here so decoder configs no longer depend
+# on converter runtime state (mk1->mk2 migration, 2026-12-16). Values match the
+# legacy converter's default exactly.
+DEFAULT_DECODER_METADATA = {
+	'edge_types': [
+		('res', 'backbone', 'res'),
+		('res', 'contactPoints', 'res'),
+		('res', 'hbond', 'res'),
+	],
+}
+
+
 def build_notebook_mono_configs(args, converter, hidden_dims, ndim_godnode, ndim_fft2r, ndim_fft2i):
 	"""Build MultiMonoDecoder configs matching the notebook defaults as closely as possible."""
 	sequence_hidden_size = hidden_dims['sequence_hidden_size']
@@ -117,7 +130,7 @@ def build_notebook_mono_configs(args, converter, hidden_dims, ndim_godnode, ndim
 			'conv_channels': args.geometry_cnn_conv_channels or [geometry_cnn_hidden_size, max(1, geometry_cnn_hidden_size // 2), max(1, geometry_cnn_hidden_size // 3), 3],
 			'kernel_sizes': [3, 3, 3, 3],
 			'Xdecoder_hidden': [geometry_cnn_hidden_size, geometry_cnn_hidden_size],
-			'metadata': converter.metadata,
+			'metadata': DEFAULT_DECODER_METADATA,
 			'dropout': args.geometry_cnn_dropout,
 			'output_fft': False,
 			'output_ss': False,
@@ -140,7 +153,7 @@ def build_notebook_mono_configs(args, converter, hidden_dims, ndim_godnode, ndim
 			'layers': 3,
 			'foldx_hidden': [foldx_hidden_size, max(1, foldx_hidden_size // 2)],
 			'nheads': 2,
-			'metadata': converter.metadata,
+			'metadata': DEFAULT_DECODER_METADATA,
 			'flavor': 'sage',
 			'dropout': 0.005,
 			'normalize': True,

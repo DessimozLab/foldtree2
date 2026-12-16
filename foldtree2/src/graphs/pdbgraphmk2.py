@@ -1404,8 +1404,24 @@ class StructureDataset(Dataset):
         super().__init__()
         self.h5dataset = h5dataset
         if isinstance(h5dataset, str):
+            self._h5path = h5dataset
             self.h5dataset = h5py.File(h5dataset, 'r')
+            self._handle_pid = os.getpid()
+        else:
+            self._h5path = None
         self.structlist = list(self.h5dataset['structs'].keys())
+
+    def _ensure_worker_handle(self):
+        # HDF5 handles are not fork-safe: forked DataLoader workers inherit a
+        # shared file handle that corrupts/crashes on concurrent reads. Reopen
+        # the file once per worker process (parity with legacy pdbgraph).
+        if self._h5path is not None and getattr(self, '_handle_pid', None) != os.getpid():
+            try:
+                self.h5dataset.close()
+            except Exception:
+                pass
+            self.h5dataset = h5py.File(self._h5path, 'r')
+            self._handle_pid = os.getpid()
 
     def __iter__(self):
         for idx in range(len(self)):
@@ -1415,6 +1431,7 @@ class StructureDataset(Dataset):
         return len(self.structlist)
 
     def __getitem__(self, idx):
+        self._ensure_worker_handle()
         if isinstance(idx, str):
             f = self.h5dataset['structs'][idx]
             identifier = idx
