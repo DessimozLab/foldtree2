@@ -422,17 +422,32 @@ bond-class recovery (disulfide/pi-stacking).
   suite: 22 failed (pre-existing baseline) + 448 passed (+8 new), 2 skipped,
   1 xfailed.
 - Scratch data: `scripts/d3_scratch_convert.py` -> `runs/d3_scratch_mk2/`
-  (400 PDBs <=400KB, seed 20261215, I0EY06 excluded) + `rarity_stats.json`
-  (chi zero-slot fraction, bond-class rates per edge/structure).
+  (400 PDBs <=400KB, seed 20261215, I0EY06 excluded). DONE 2026-12-16:
+  400/400 converted in 94s (h5 652MB; 37-641 residues, median 187.5).
+  Rarity stats (`rarity_stats.json`): contact edges 717,034; disulfide
+  234 positives (1:3072 edges, 12.75% of structures), pi_stacking 1,528
+  (1:470, 61%), ionic 6,192 (1:116, 94%), hbond 133,772 (18.7%); chi
+  zero-slot fraction 53.9% (~1.84 valid slots/residue — matches AA-type
+  averages + PDB-resolution gaps; the extended mask handles them).
+  peptide+contact rates sum to exactly 1.0 (mutually exclusive ✓).
+- Loss balancing decision: measured 1:3072 disulfide imbalance put the
+  auto pos_weight (~3000/batch) against the original cap 50 -> positives
+  only ~1.6% of edge gradient mass. Cap raised to 500 (positives ~14%,
+  pi ~uncapped 1:470) in `bond_recovery.py` with the stats cited inline;
+  focal loss deferred unless PR-AUC stays flat in the real run.
 
 **Pre-GPU checklist:**
-- [ ] Rarity stats review: disulfide/pi rates -> is pos_weight cap 50 enough
-      (else focal loss); chi zero-slot fraction (PDB-resolution side chains).
-- [ ] CHI_ATOMS (pdbgraphmk2, residue-name keyed) vs MAX_CHI_BY_AA (refiner,
-      1-letter) slot-count consistency on the scratch subset — a mismatch
-      would mislabel which sin/cos slots the mask keeps.
-- [ ] Smoke run on the scratch h5 (cuda:1, coordinated with the ①② queue):
-      both flags on, 1-2 epochs, confirm D3 metrics move, no NaNs, memory ok.
+- [x] Rarity stats review — DONE (numbers above); cap 50 -> 500.
+- [x] CHI_ATOMS vs MAX_CHI_BY_AA consistency — DONE: 20/20 slot counts
+      match (3-letter converter table vs 1-letter refiner dict); locked in
+      by `test_chi_slot_counts_match_converter` (drift guard).
+- [ ] Smoke run: CPU smoke (`runs/d3_smoke/training.yaml`, 1 epoch, both
+      flags on) validates wiring end-to-end WITHOUT touching cuda:1
+      (①② queue owns it; ~4.6GB free is not enough headroom to risk).
+      Bonus data point: the trainer still imports the LEGACY pdbgraph
+      reader (:13, Phase-B flip gated) — the smoke exercises legacy-reader
+      compatibility with an mk2-built h5 (extra stores + 12-dim edge_attr).
+      GPU smoke deferred until ①② finish (watcher armed).
 - [ ] Phase C note: these terms REQUIRE mk2-built data (legacy h5 lacks the
       stores -> terms idle). Phase C rebuild remains gated on ①② results.
 

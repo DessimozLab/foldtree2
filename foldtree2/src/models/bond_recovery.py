@@ -51,13 +51,18 @@ class BondChannelHead(nn.Module):
         return self.mlp(x)
 
 
-def bond_channel_loss(logits, targets, pos_weight_cap=50.0):
+def bond_channel_loss(logits, targets, pos_weight_cap=500.0):
     """Balanced BCE for rare bond classes.
 
     Args:
         logits: (E, C) per-channel logits in the head's channel order.
         targets: (E, C) float labels in {0, 1}, same channel order.
         pos_weight_cap: cap on the auto pos_weight (neg/pos per channel).
+            Measured on the 400-structure scratch mk2 subset (runs/d3_scratch_mk2/
+            rarity_stats.json): disulfide ~1:3072 edges, pi_stacking ~1:470 -
+            a cap of 50 leaves positives at ~1.6% of edge gradient mass; 500
+            keeps them ~14% (disulfide) without letting single positives
+            dominate.
 
     Returns:
         (loss, diag) with diag = {'n_edges': int, 'pos_counts': [floats]}.

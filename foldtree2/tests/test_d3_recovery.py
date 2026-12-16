@@ -192,6 +192,20 @@ def test_bond_empty_edges_and_col_layout():
     assert float(loss) == 0.0 and diag['n_edges'] == 0
 
 
+def test_chi_slot_counts_match_converter():
+    # mk2 CHI_ATOMS (3-letter keyed) must agree with the refiner's
+    # MAX_CHI_BY_AA (1-letter keyed), else the mask would mislabel which
+    # sin/cos slots are valid observations.
+    from foldtree2.src.graphs.pdbgraphmk2 import CHI_ATOMS
+    three2one = {'ALA': 'A', 'ARG': 'R', 'ASN': 'N', 'ASP': 'D', 'CYS': 'C',
+                 'GLN': 'Q', 'GLU': 'E', 'GLY': 'G', 'HIS': 'H', 'ILE': 'I',
+                 'LEU': 'L', 'LYS': 'K', 'MET': 'M', 'PHE': 'F', 'PRO': 'P',
+                 'SER': 'S', 'THR': 'T', 'TRP': 'W', 'TYR': 'Y', 'VAL': 'V'}
+    assert set(CHI_ATOMS) == set(three2one)
+    for three, one in three2one.items():
+        assert len(CHI_ATOMS[three]) == MAX_CHI_BY_AA[one], three
+
+
 def test_d3_metrics_accumulate():
     m = D3Metrics()
     assert m.channel_names == DEFAULT_BOND_CHANNELS
