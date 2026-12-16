@@ -8,9 +8,6 @@ Splits, distributed training, optimizers and diagnostics for the `learn_*` pipel
 
 - [training_protocol](./training_protocol.py): deterministic held-out splits
   (`held_out_split`). Use this for reproducible train/validation partitions.
-- [ddp_training](./ddp_training.py): DDP training wrapper. No active importers;
-  kept for reference. For multi-GPU Lightning runs use the CUDA accelerator with
-  the requested device count and a DDP strategy.
 - [lion_optimizer](./lion_optimizer.py): Lion optimizer; optional dependency for
   selected `learn_*` runs.
 - [visualization](./visualization.py): plots reconstructions and metrics.
@@ -19,9 +16,8 @@ Splits, distributed training, optimizers and diagnostics for the `learn_*` pipel
 ## When to use this
 
 Use `training_protocol` for deterministic, reproducible splits across
-experiments; record the split state in checkpoint provenance. `ddp_training` is
-retained for reference but not currently imported — drive multi-GPU runs from the
-Lightning entry points instead. `lion_optimizer` is opt-in; `visualization`
+experiments; record the split state in checkpoint provenance. For multi-GPU
+runs, drive them from the Lightning entry points. `lion_optimizer` is opt-in; `visualization`
 produces diagnostic figures, not validation metrics. Entry points are the
 top-level `learn_*` scripts, e.g.
 [learn_lightning](../../learn_lightning.py),

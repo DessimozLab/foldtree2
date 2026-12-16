@@ -131,9 +131,10 @@ stager. It copies Python runtime code, required configuration/native tools,
 packaging metadata, and the recipe. Datasets, models, notebooks, tests, caches,
 and symlinks are excluded before copying. Individual files over 50 MiB or a
 selected payload over 100 MiB fail preflight; old/nonempty staging directories
-are rejected rather than overwritten. The non-runtime legacy scratch file
-`scaling_experiment.py`, which contains invalid Python, is excluded too; its
-original source is left untouched.
+are rejected rather than overwritten. Research-scratch filenames such as
+`scaling_experiment.py` are excluded by pattern too; the file was removed from
+the tree in the 2026-12 mk1 cleanup, so the exclusion now guards against
+reintroduction.
 
 To inspect selection without copying or building:
 
