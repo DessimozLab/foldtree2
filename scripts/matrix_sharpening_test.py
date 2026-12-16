@@ -62,9 +62,17 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'scripts' / 'optuna_alphabet'))
 sys.path.insert(0, str(REPO / 'foldtree2' / 'src' / 'losses'))
 
-from remote_runner import (MULTI_ORDER, codebook_bytes, digest, read_fasta,
-                           read_paml, run, scoring_functions, splits, tcs,
-                           write_fasta, write_json)
+from remote_runner import (AA_ORDER, MULTI_ORDER, codebook_bytes, digest,
+                           read_fasta, read_paml, run, scoring_functions,
+                           splits, tcs, write_fasta, write_json)
+
+# raxml-ng MULTI{n} models use the internal character order MULTI_ORDER
+# (digits, then uppercase, ...), NOT amino-acid identity — that is why the
+# FT2 codebook maps codes onto MULTI_ORDER. For the B arms on AA alignments,
+# relabel state k = AA_ORDER[k] to MULTI_ORDER[k] so the synthetic matrix's
+# AA_ORDER-space indices line up with raxml-ng's state indices. Non-standard
+# characters (X from U-normalization, B/Z, ...) become gaps.
+AA_TO_MULTI = {c: MULTI_ORDER[AA_ORDER.index(c)] for c in AA_ORDER}
 
 BUNDLE = REPO / 'runs/optuna_alphabet/prod40_bundle'
 GRID = REPO / 'runs/optuna_alphabet/grid_prod40'
@@ -363,10 +371,20 @@ def run_b_combo(fid: str, family_entry: dict, arm: str, oracle_submats: dict,
     if not src_aln.is_file():
         raise FileNotFoundError(f'no AA alignment for {fid}')
     dest.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src_aln, dest / 'alignment.fasta')
+    shutil.copy2(src_aln, dest / 'aa_alignment.fasta')  # provenance
     if arm == 'b1_lg':
         model = 'LG+G+I'
+        shutil.copy2(src_aln, dest / 'alignment.fasta')
     else:
+        # relabel AA -> MULTI_ORDER states for raxml-ng MULTI20 (see header)
+        out_lines = []
+        for line in src_aln.read_text().splitlines():
+            if line.startswith('>'):
+                out_lines.append(line)
+            else:
+                out_lines.append(''.join(AA_TO_MULTI.get(ch, '-')
+                                         for ch in line.strip()))
+        (dest / 'alignment.fasta').write_text('\n'.join(out_lines) + '\n')
         model = f'MULTI20_GTR{{{oracle_submats[arm]}}}'
     return score_combo(dest, family_entry, model, cfg, KNOBS,
                        {'combo': arm, 'family': fid, 'mode': 'B'})
