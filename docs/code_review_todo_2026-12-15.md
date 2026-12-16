@@ -206,28 +206,103 @@ apply to any future run, notebook or script.
       informativeness weighting; revisit label smoothing (0.1 floor dominates bs=8
       gradients and buries rare diagnostic residues). Measure: retention on the 25
       cohort families + TCS delta.
+      **CODE COMPLETE 2026-12-16 — runs pending (GPU queue).** All three levers
+      implemented as opt-in flags (defaults = legacy behavior, byte-identical):
+      `--aa-soft-targets blosum` + `--aa-blosum-temperature` (default 3.0; soft
+      targets = row-normalized exp(BLOSUM62/T), true AA keeps the plurality),
+      `--aa-rarity-alpha` (default 0.0 off; per-residue CE weighted by
+      (mean_freq/freq)^alpha — up-weights rare/diagnostic residues),
+      `--aa-label-smoothing` (default 0.1 = current; ignored under soft targets).
+      Files: `foldtree2/src/losses/blosum.py` (NCBI BLOSUM62 embedded verbatim —
+      both conda envs ship incomplete Bio installs; AA_ORDER
+      `ARNDCQEGHILKMFPSTWYV` = dataset one-hot column order), `losses.py`
+      `aa_reconstruction_loss` (+soft_targets/+rarity_alpha, empty-batch guard),
+      all 4 call sites in `learn_monodecoder.py`. Tests:
+      `foldtree2/tests/test_aa_soft_targets.py` — 15/15 pass (legacy-equivalence,
+      soft-CE/manual-weighted-mean formulas, Gibbs optimum, gradient flow,
+      module validation/cache). A/B runs (vs F-2 config) deferred until GPU free.
 - [ ] **P2-2. Hard negative sampling for contacts.** Uniform random negatives are
       trivially separable; sample near-homolog negatives to force transferable
       contact rules into the code.
+      **CODE COMPLETE 2026-12-16 — runs pending (GPU queue).** Implemented as
+      sequence-band negatives: `--hard-negative-band N` (|i-j| <= N intra-graph
+      non-contact pairs) + `--hard-negative-frac f` (replace round(f·n_pairs) of
+      uniform pairs; never positives; both-directions force_undirected
+      convention). Files: `losses.py` `sequence_band_negative_edges` +
+      `mix_hard_negative_edges` (order-independent pair recovery), threaded
+      through all 8 `recon_loss_diag*` call sites. Tests:
+      `foldtree2/tests/test_hard_negative_sampling.py` — 15/15 pass. GPU smoke
+      caught a real bug now fixed + regression-tested: pair-encoding base must
+      be batch NODE count (was graph count+2 → collisions → OOB node indices →
+      CUDA device-side assert on real batches; tiny synthetic batches hid it).
+      Note: the review item says "near-homolog negatives"; the implemented lever
+      is the sequence-local variant (trivially available). A true near-homolog
+      variant (same OMA group, sequence-distant) is gated on the family map —
+      see P2-3 / `runs/oma_groups/ft2_train_half_oma_groups.tsv` (job running).
 - [ ] **P2-3. Code-distinguishability objective.** Nothing in training rewards
       discrete codes separating homologs (only continuous z is trained; alphabet
       never decoded in-loop). Add a contrastive / family-aware term.
+      **SCOPE NOTE 2026-12-16 — NOT STARTED, gated on data.** Needs a family map:
+      OMA-group TSV build is running (`scripts/build_oma_group_map.py` →
+      `runs/oma_groups/ft2_train_half_oma_groups.tsv`, ~10,044 accessions via
+      pyoma; ETA ~4 h). Expected coverage is PARTIAL — TrEMBL `A0A*` accessions
+      are genuinely absent from the OMA May2026 release (verified: resolver
+      returns empty, not a bug); `load_oma_group_map` degrades gracefully
+      (missing/group-0 → singleton). Design options once coverage is known:
+      (a) batch contrastive term pulling same-group codes together, pushing
+      different-group codes apart (needs enough grouped pairs per batch — bs=8
+      may be too small; consider group-aware batching); (b) decode the alphabet
+      in-loop with a family-consistency auxiliary loss. Decision deferred until
+      the TSV lands and hit_rate/group sizes are in the summary JSON.
 - [ ] **P2-4. Structure-only quantizer run.** AA identity is concatenated before
       quantization (`encoder.py:416`), so retention measures compression fidelity by
       design. Run one structure-only variant to quantify what structure alone
       contributes; temper retention claims meanwhile. (#8)
+      **CODE COMPLETE 2026-12-16 — run pending (GPU queue).**
+      `--structure-only-quantizer` flag: encoder feeds zeros for the 20 AA
+      channels into `head['out_dense']` before quantization (shapes/params/
+      checkpoints unchanged — flag is inference-train compatible both ways).
+      File: `foldtree2/src/models/encoder.py` (`structure_only_quantizer`
+      init kwarg + forward branch). Tests:
+      `foldtree2/tests/test_structure_only_quantizer.py` — 5/5 pass (shapes
+      unchanged, AA reaches quantizer when OFF via forward-pre hook, quantizer
+      input invariant to AA changes when ON, state_dict identical, default OFF).
 - [ ] **P2-5. Input features.** SS/burial are head-only (not inputs); no MSA/
       coevolution features. Larger effort — scope before committing.
+      **SCOPE NOTE 2026-12-16 — DEFERRED (larger effort, needs dataset rebuild).**
+      Both candidate levers require REBUILDING the HDF5 datasets (~10k structs,
+      hours of converter time) and re-validating every downstream consumer:
+      (a) SS/burial as inputs — the heads already predict them; feeding them as
+      inputs risks shortcut learning and changes the encoder input contract
+      (in_channels), invalidating existing checkpoints; (b) MSA/coevolution
+      features (PSSM via OMA/foldseek alignments) — significant data engineering
+      (alignment storage per struct) with no in-repo precedent. Recommendation:
+      keep deferred until P2-1..P2-4 experiment results say the input
+      representation is the bottleneck; revisit with a dedicated rebuild branch.
 
 ## Follow-ups (parallel track)
 
-- [ ] **F-1. Grid completion.** `ft2-grid-prod40` ETA ~19:45-20:15; watcher armed.
-      Deliverable: ranked table from `grid_prod40/grid_results.json` — family-matched
-      deltas vs constant AA baseline, per-combo paired counts, top-5 seeding list.
-      Interim read: nothing beats AA yet; `+I` with maxiterate>=100 least harmful
-      (dScore -6.20, 25/25 paired); maxiterate dead (m100=m400=m1000 identical).
+- [x] **F-1. Grid completion.** DONE 2026-12-16: grid finished 2026-12-15 20:30
+      (12/12 combos rc=0, 25/25 families paired, 0 undefined). Deliverable:
+      `runs/optuna_alphabet/grid_prod40/RESULTS.md` — ranked table vs the
+      knob-invariant AA baseline (v11, --localpair --maxiterate 1000, LG+G+I),
+      per-family deltas for the best combo, top-5 seeding list
+      (`grid_seeding.json`). Read confirmed: nothing beats AA (all mean dScore
+      negative); `+I` least harmful (dScore -6.20 at maxiterate 100/400/1000,
+      -6.40 at 0); maxiterate dead (m100=m400=m1000 identical); +G4 on top of
+      +I hurts (-7.16).
 - [ ] **F-2. Re-run notebook baseline after P0 fixes** to get clean val numbers and
       a corrected contact-supervision comparison.
+      IN PROGRESS 2026-12-16: `runs/f2_40char_postfix/` — exact replica of
+      `baseline_40char_nb` protocol (ft2_train_half.h5, 40-char VQ, CNN seq
+      decoder + XSA, UW, EMA, seed 0/val 7, 40 epochs) on cuda:1, ~6 h.
+      ONE deliberate deviation: `normalize_losses: false` — the pre-fix loop
+      never passed `normalize=` to `recon_loss_diag_with_regs` (P0-6), so the
+      baseline's logged Edge/Logit numbers are RAW-scale (Logit pinned ~8.50
+      ~= 4*ln 8); false reproduces the baseline's effective numerics so the
+      trajectories compare 1:1 and the P1-2 acceptance (<8.3) is on-scale.
+      Rationale documented in the config header. Compare vs baseline_40char_nb:
+      val AA acc (best 97.0% ep10), edge 1.42->~1.02, Logit 8.50 flat.
 - [x] **F-3. Skill updated.** `references/training-losses.md` corrected
       (use_xsatransformer/use_cnn_decoder claim) + new
       `references/code-review-findings.md` with all 19 verified findings. Done

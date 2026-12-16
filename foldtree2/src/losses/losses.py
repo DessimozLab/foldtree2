@@ -351,6 +351,125 @@ def jaccard_distance_multiset(A: torch.Tensor,
 # Graph Reconstruction Losses
 # ============================================================================
 
+def sequence_band_negative_edges(pos_edge_index: Tensor, batch: Tensor, band: int,
+                                 num_pairs: int, device=None) -> Tensor:
+	"""Sample sequence-local ("hard") negative pairs with |i-j| <= band.
+
+	P2-2: uniform ``batched_negative_sampling`` draws mostly sequence-distant
+	pairs that a contact head can separate using sequence distance alone. This
+	sampler restricts candidates to intra-graph NON-contact pairs whose
+	residues are within `band` positions in sequence, forcing the head to
+	learn transferable geometric packing rules instead.
+
+	Positive pairs (from `pos_edge_index`, both directions) are never sampled.
+	Returns a directed edge_index with BOTH directions per pair, matching the
+	``force_undirected`` convention of ``batched_negative_sampling``. Fewer
+	than `num_pairs` pairs may be returned when a graph lacks enough local
+	non-contact candidates (e.g., tiny graphs or densely connected locals).
+	"""
+	if num_pairs <= 0 or band <= 0:
+		return torch.empty(2, 0, dtype=torch.long, device=device)
+	if batch is None:
+		raise ValueError("sequence_band_negative_edges requires a batch vector")
+
+	num_graphs = int(batch.max().item()) + 1
+	counts = torch.bincount(batch, minlength=num_graphs)
+	n_total = int(batch.size(0))
+	starts = torch.cat([torch.zeros(1, dtype=torch.long, device=batch.device),
+	                    counts.cumsum(0)[:-1]])
+
+	# Global pair encoding lo*n_total+hi (intra-graph pairs are unique under it).
+	pos_lo = torch.minimum(pos_edge_index[0], pos_edge_index[1])
+	pos_hi = torch.maximum(pos_edge_index[0], pos_edge_index[1])
+	pos_enc = torch.unique(pos_lo * n_total + pos_hi)
+
+	# Allocate num_pairs across graphs proportional to node counts
+	# (largest-remainder), so small graphs are not asked for more pairs than
+	# their local candidate pool can support.
+	alloc_f = counts.float() / max(n_total, 1) * num_pairs
+	alloc = alloc_f.floor().long()
+	remainder = num_pairs - int(alloc.sum().item())
+	if remainder > 0:
+		order = torch.argsort(alloc_f - alloc.float(), descending=True)
+		alloc[order[:remainder]] += 1
+
+	out = []
+	for g in range(num_graphs):
+		n_g = int(counts[g].item())
+		k_g = int(alloc[g].item())
+		if n_g < 2 or k_g <= 0:
+			continue
+		start_g = int(starts[g].item())
+		d_max = min(band, n_g - 1)
+		grid_i = torch.arange(n_g, device=batch.device)[:, None].expand(n_g, d_max)
+		grid_d = torch.arange(1, d_max + 1, device=batch.device)[None, :].expand(n_g, d_max)
+		valid = (grid_i + grid_d) < n_g
+		i_loc = grid_i[valid]
+		j_loc = (grid_i + grid_d)[valid]
+		cand_enc = (start_g + i_loc) * n_total + (start_g + j_loc)
+		cand_enc = cand_enc[~torch.isin(cand_enc, pos_enc)]
+		if cand_enc.numel() == 0:
+			continue
+		take = min(k_g, int(cand_enc.numel()))
+		if take < int(cand_enc.numel()):
+			cand_enc = cand_enc[torch.randperm(int(cand_enc.numel()),
+			                                   device=batch.device)[:take]]
+		ci = cand_enc // n_total
+		cj = cand_enc % n_total
+		out.append(torch.stack([torch.cat([ci, cj]), torch.cat([cj, ci])]))
+
+	if not out:
+		return torch.empty(2, 0, dtype=torch.long, device=device)
+	return torch.cat(out, dim=1)
+
+
+def mix_hard_negative_edges(uniform_neg: Tensor, pos_edge_index: Tensor, batch: Tensor,
+                            band: int, frac: float) -> Tensor:
+	"""Replace a `frac` fraction of undirected negative PAIRS with band negatives.
+
+	`uniform_neg` is the directed edge_index returned by
+	``batched_negative_sampling(..., force_undirected=True)`` after self-loop
+	removal. Row ordering is NOT relied upon: pairs are recovered via
+	(min, max) encoding, `frac * n_pairs` of them are resampled from the
+	sequence band, and the kept pairs plus band pairs are re-emitted with both
+	directions. Total pair count is preserved up to band-sampler shortfalls.
+	frac must be in [0, 1]; frac=1 gives pure hard negatives.
+	"""
+	if not (0.0 <= frac <= 1.0):
+		raise ValueError(f"hard_negative_frac must be in [0, 1], got {frac}")
+	if frac <= 0.0 or band <= 0 or uniform_neg.size(1) == 0:
+		return uniform_neg
+
+	# Recover unique undirected pairs from the (both-directions) uniform sample.
+	# Encoding base MUST be the batch node count (indices span [0, n_total));
+	# a graph-count base collides and decodes to out-of-range node indices.
+	n_base = int(batch.size(0))
+	lo = torch.minimum(uniform_neg[0], uniform_neg[1])
+	hi = torch.maximum(uniform_neg[0], uniform_neg[1])
+	pair_enc = torch.unique(lo * n_base + hi)
+	n_pairs = int(pair_enc.numel())
+	if n_pairs == 0:
+		return uniform_neg
+
+	k_band = int(round(frac * n_pairs))
+	k_band = max(0, min(k_band, n_pairs))
+	k_keep = n_pairs - k_band
+
+	# Randomly keep k_keep of the uniform pairs (order-independent selection).
+	if k_keep < n_pairs:
+		perm = torch.randperm(n_pairs, device=uniform_neg.device)[:k_keep]
+		pair_enc = pair_enc[perm]
+	keep_lo = pair_enc // n_base
+	keep_hi = pair_enc % n_base
+	kept = torch.stack([torch.cat([keep_lo, keep_hi]), torch.cat([keep_hi, keep_lo])])
+
+	if k_band <= 0:
+		return kept
+	band_neg = sequence_band_negative_edges(pos_edge_index, batch, band, k_band,
+	                                        device=uniform_neg.device)
+	return torch.cat([kept, band_neg], dim=1)
+
+
 def recon_loss_diag(
 	data,
 	pos_edge_index: Tensor,
@@ -364,6 +483,8 @@ def recon_loss_diag(
 	plddt_thresh: float = 0.3,
 	normalize: bool = False,
 	min_seq_sep: int = 0,
+	hard_negative_band: int = 0,
+	hard_negative_frac: float = 0.0,
 ) -> tuple[Tensor, Tensor]:
 	"""Contact map reconstruction loss with diagonal removal and quality masking.
 	
@@ -490,6 +611,13 @@ def recon_loss_diag(
 	neg_edge_index = batched_negative_sampling(pos_edge_index, data['res'].batch , force_undirected = True)
 	
 	neg_edge_index = neg_edge_index[:, neg_edge_index[0] != neg_edge_index[1]]
+	# P2-2: optionally replace a fraction of uniform negatives with
+	# sequence-local ("hard") negatives within hard_negative_band residues.
+	if hard_negative_band > 0 and hard_negative_frac > 0:
+		neg_edge_index = mix_hard_negative_edges(
+			neg_edge_index, pos_edge_index, data['res'].batch,
+			band=hard_negative_band, frac=hard_negative_frac,
+		)
 	res = decoder(data, neg_edge_index)
 
 	neg = res[1] if key is None else res[key]
@@ -678,6 +806,8 @@ def recon_loss_diag_with_regs(
 	plddt_thresh=0.3,
 	normalize=False,
 	min_seq_sep: int = 0,
+	hard_negative_band: int = 0,
+	hard_negative_frac: float = 0.0,
 	# regularizer controls
 	reg_config: Optional[dict] = None,
 	latent_key: Optional[str] = None,
@@ -691,6 +821,13 @@ def recon_loss_diag_with_regs(
 	trivial and dilute the contact signal). Negative sampling still receives the
 	FULL positive set so true local contacts are never mislabeled as negatives.
 	Default 0 = no filtering (backward compatible).
+
+	hard_negative_band > 0 with hard_negative_frac > 0 replaces a fraction of
+	the uniform negatives with sequence-local ("hard") negatives within
+	hard_negative_band residues (P2-2: uniform negatives are mostly
+	sequence-distant and trivially separable; local non-contacts force
+	transferable geometric packing rules). Defaults 0/0.0 = unchanged uniform
+	sampling (backward compatible).
 
 	Returns:
 	  if return_components=False:
@@ -781,6 +918,13 @@ def recon_loss_diag_with_regs(
 	)
 	
 	neg_edge_index = neg_edge_index[:, neg_edge_index[0] != neg_edge_index[1]]
+	# P2-2: optionally replace a fraction of uniform negatives with
+	# sequence-local ("hard") negatives within hard_negative_band residues.
+	if hard_negative_band > 0 and hard_negative_frac > 0:
+		neg_edge_index = mix_hard_negative_edges(
+			neg_edge_index, pos_edge_index, data['res'].batch,
+			band=hard_negative_band, frac=hard_negative_frac,
+		)
 
 	res_neg = decoder(data, neg_edge_index)
 
@@ -1060,7 +1204,8 @@ def prody_reconstruction_loss(
 
 # Cross-entropy loss for categorical predictions (amino acid types)
 
-def aa_reconstruction_loss(x, recon_x , normalize = False , label_smoothing = 0.1):
+def aa_reconstruction_loss(x, recon_x , normalize = False , label_smoothing = 0.1,
+						   soft_targets = None, rarity_alpha = 0.0):
 	"""Compute amino acid sequence reconstruction loss.
 
 	This loss trains the decoder to reconstruct amino acid identities from
@@ -1071,6 +1216,16 @@ def aa_reconstruction_loss(x, recon_x , normalize = False , label_smoothing = 0.
 	per-residue mean, so `normalize=True` is a NO-OP here (kept for call-site
 	compatibility). Only the edge/disto terms in recon_loss_diag* are divided
 	by n_res when normalize=True.
+
+	P2-1 levers (both default OFF = identical legacy behavior):
+	- soft_targets: optional (20, 20) row-normalized target distribution on the
+	  same device as recon_x (e.g. foldtree2.src.losses.blosum.soft_target_matrix)
+	  — BLOSUM-style soft targets; the true AA keeps the plurality of mass and
+	  similar AAs share the rest. label_smoothing is IGNORED in this mode (the
+	  soft distribution already spreads mass).
+	- rarity_alpha > 0: per-residue CE weighted by (mean_freq / freq_of_AA)^alpha
+	  — up-weights rare (more diagnostic) residues in the batch, countering the
+	  label-smoothing floor burying them at small batch sizes.
 	
 	Args:
 		x (torch.Tensor): Ground truth amino acid one-hot encodings, shape (N, 20).
@@ -1094,7 +1249,21 @@ def aa_reconstruction_loss(x, recon_x , normalize = False , label_smoothing = 0.
 		Cross-entropy will internally convert these to class indices.
 	"""
 	target = x.argmax(dim=-1)   # integers in [0..19], no gradients needed
-	return F.cross_entropy(recon_x, target, label_smoothing=label_smoothing)
+	if soft_targets is not None:
+		soft = soft_targets[target]  # (N, 20) row distributions
+		per_res = -(soft * F.log_softmax(recon_x, dim=-1)).sum(dim=-1)
+	else:
+		per_res = F.cross_entropy(recon_x, target, label_smoothing=label_smoothing,
+								  reduction='none')
+	if per_res.numel() == 0:
+		return torch.tensor(0.0, device=recon_x.device)
+	if rarity_alpha > 0:
+		n_cls = x.shape[-1]
+		freq = torch.bincount(target, minlength=n_cls).float()
+		freq = freq / freq.sum().clamp(min=1.0)
+		w = (freq.mean() / freq[target].clamp(min=1e-6)).pow(rarity_alpha)
+		return (w * per_res).sum() / w.sum().clamp(min=1e-12)
+	return per_res.mean()
 
 
 def ss_reconstruction_loss(ss, recon_ss, mask_plddt=False, plddt_threshold=0.3 , plddt_mask = None , normalize = False , label_smoothing = 0.1):

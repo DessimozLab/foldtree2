@@ -437,6 +437,20 @@ parser.add_argument('--use-regularized-recon-loss', action='store_true',
 					help='Use recon_loss_diag_with_regs instead of recon_loss_diag for contact reconstruction')
 parser.add_argument('--min-seq-sep', type=int, default=0,
 					help='P1-1: only supervise contact edges with |i-j| > this sequence separation (0 = no filter, backward compatible; negatives unaffected)')
+parser.add_argument('--structure-only-quantizer', action='store_true',
+					help='P2-4: zero out AA-identity channels before the VQ quantizer so codes are structure-only (shapes/checkpoints unchanged; default off keeps AA concat behavior)')
+parser.add_argument('--hard-negative-band', type=int, default=0,
+					help='P2-2: sample hard negatives only from intra-graph non-contact pairs with |i-j| <= this sequence band (0 = off; uniform negatives unchanged)')
+parser.add_argument('--hard-negative-frac', type=float, default=0.0,
+					help='P2-2: fraction of uniform negative pairs replaced by sequence-band hard negatives, in [0,1] (0.0 = off; requires --hard-negative-band > 0)')
+parser.add_argument('--aa-label-smoothing', type=float, default=0.1,
+					help='P2-1: label smoothing for the AA reconstruction CE (default 0.1 = current behavior; 0.0 = pure hard targets)')
+parser.add_argument('--aa-soft-targets', choices=['none', 'blosum'], default='none',
+					help='P2-1: BLOSUM-style soft targets for AA reconstruction (none = hard one-hot; blosum = soft distribution over similar AAs; ignores label smoothing)')
+parser.add_argument('--aa-blosum-temperature', type=float, default=3.0,
+					help='P2-1: temperature for the BLOSUM62 soft-target matrix (higher = flatter targets; default 3.0)')
+parser.add_argument('--aa-rarity-alpha', type=float, default=0.0,
+					help='P2-1: per-residue rarity weighting exponent for the AA loss (0.0 = off; higher up-weights rare/diagnostic residues)')
 parser.add_argument('--recon-reg-w-embed-norm', type=float, default=1e-4,
 					help='Weight for embedding norm regularizer in regularized recon loss (default: 1e-4)')
 parser.add_argument('--recon-reg-w-embed-smooth', type=float, default=1e-3,
@@ -978,7 +992,8 @@ else:
 		vq_entropyweight=args.vq_entropy_weight,
 		vq_jsweight=args.vq_js_weight,
 		vq_h2weight=args.vq_h2_weight,
-		vq_h2_tau=args.vq_h2_tau
+		vq_h2_tau=args.vq_h2_tau,
+		structure_only_quantizer=args.structure_only_quantizer  # P2-4: structure-only VQ input
 		)
 
 	# MultiMonoDecoder for sequence and geometry
@@ -992,6 +1007,13 @@ encoder = encoder.to(device)
 decoder = decoder.to(device)
 print("Encoder:", encoder)
 print("Decoder:", decoder)
+
+# P2-1: conservation-aware AA soft targets (BLOSUM62), built once on-device
+aa_soft_targets = None
+if getattr(args, 'aa_soft_targets', 'none') == 'blosum':
+	from foldtree2.src.losses.blosum import soft_target_matrix
+	aa_soft_targets = soft_target_matrix(args.aa_blosum_temperature, device=device)
+	print(f"AA soft targets: BLOSUM62 temperature={args.aa_blosum_temperature}")
 
 # Initialize uncertainty weighting if requested
 if args.use_uncertainty_weighting:
@@ -1347,6 +1369,7 @@ def quick_validate(encoder, decoder, val_dataset, device, args, n_samples=10):
 					plddt=args.mask_plddt,
 					plddt_thresh=args.plddt_threshold,
 					min_seq_sep=args.min_seq_sep,  # P1-1: sequence-local supervision filter
+					hard_negative_band=args.hard_negative_band, hard_negative_frac=args.hard_negative_frac,  # P2-2 hard negatives
 					reg_config=recon_reg_config,
 					latent_key=recon_reg_latent_key,
 					return_components=True,
@@ -1362,9 +1385,10 @@ def quick_validate(encoder, decoder, val_dataset, device, args, n_samples=10):
 					plddt_thresh=args.plddt_threshold,
 					normalize=args.normalize_losses,
 					min_seq_sep=args.min_seq_sep,  # P1-1
+					hard_negative_band=args.hard_negative_band, hard_negative_frac=args.hard_negative_frac,  # P2-2 hard negatives
 				)
 
-		xloss = aa_reconstruction_loss(data['AA'].x, out['aa'], normalize=args.normalize_losses)
+		xloss = aa_reconstruction_loss(data['AA'].x, out['aa'], normalize=args.normalize_losses, label_smoothing=args.aa_label_smoothing, soft_targets=aa_soft_targets, rarity_alpha=args.aa_rarity_alpha)  # P2-1
 		aa_accuracy, aa_correct, aa_residues = compute_aa_reconstruction_accuracy(data['AA'].x, out['aa'])
 		total_aa_correct += aa_correct
 		total_aa_residues += aa_residues
@@ -1539,6 +1563,7 @@ def validate(encoder, decoder, val_loader, device, args):
 						plddt=args.mask_plddt,
 						plddt_thresh=args.plddt_threshold,
 						min_seq_sep=args.min_seq_sep,  # P1-1: sequence-local supervision filter
+						hard_negative_band=args.hard_negative_band, hard_negative_frac=args.hard_negative_frac,  # P2-2 hard negatives
 						reg_config=recon_reg_config,
 						latent_key=recon_reg_latent_key,
 						return_components=True,
@@ -1553,10 +1578,11 @@ def validate(encoder, decoder, val_loader, device, args):
 						key='edge_probs',
 						normalize=args.normalize_losses,
 						min_seq_sep=args.min_seq_sep,  # P1-1
+						hard_negative_band=args.hard_negative_band, hard_negative_frac=args.hard_negative_frac,  # P2-2 hard negatives
 					)
 			
 			# Amino acid reconstruction loss
-			xloss = aa_reconstruction_loss(data['AA'].x, out['aa'], normalize=args.normalize_losses)
+			xloss = aa_reconstruction_loss(data['AA'].x, out['aa'], normalize=args.normalize_losses, label_smoothing=args.aa_label_smoothing, soft_targets=aa_soft_targets, rarity_alpha=args.aa_rarity_alpha)  # P2-1
 			aa_accuracy, aa_correct, aa_residues = compute_aa_reconstruction_accuracy(data['AA'].x, out['aa'])
 			
 			# FFT2 loss
@@ -1800,6 +1826,7 @@ for epoch in range(args.epochs):
 							plddt=args.mask_plddt,
 							plddt_thresh=args.plddt_threshold,
 							min_seq_sep=args.min_seq_sep,  # P1-1: sequence-local supervision filter
+							hard_negative_band=args.hard_negative_band, hard_negative_frac=args.hard_negative_frac,  # P2-2 hard negatives
 							reg_config=recon_reg_config,
 							latent_key=recon_reg_latent_key,
 							return_components=True,
@@ -1814,13 +1841,14 @@ for epoch in range(args.epochs):
 							key='edge_probs',
 							normalize=args.normalize_losses,
 							min_seq_sep=args.min_seq_sep,  # P1-1
+							hard_negative_band=args.hard_negative_band, hard_negative_frac=args.hard_negative_frac,  # P2-2 hard negatives
 						)
 					if args.normalize_losses:
 						active_losses.append(1)
 						active_losses.append(6)  # disto term (2nd return of recon_loss_diag*) — was never appended, so the UW mask silently excluded it
 				
 				# Amino acid reconstruction loss
-				xloss = aa_reconstruction_loss(data['AA'].x, out['aa'], normalize=args.normalize_losses)
+				xloss = aa_reconstruction_loss(data['AA'].x, out['aa'], normalize=args.normalize_losses, label_smoothing=args.aa_label_smoothing, soft_targets=aa_soft_targets, rarity_alpha=args.aa_rarity_alpha)  # P2-1
 				if args.normalize_losses:
 					active_losses.append(0)
 				
@@ -1973,6 +2001,7 @@ for epoch in range(args.epochs):
 						plddt=args.mask_plddt,
 						plddt_thresh=args.plddt_threshold,
 						min_seq_sep=args.min_seq_sep,  # P1-1: sequence-local supervision filter
+						hard_negative_band=args.hard_negative_band, hard_negative_frac=args.hard_negative_frac,  # P2-2 hard negatives
 						reg_config=recon_reg_config,
 						latent_key=recon_reg_latent_key,
 						return_components=True,
@@ -1987,12 +2016,13 @@ for epoch in range(args.epochs):
 						key='edge_probs',
 						normalize=args.normalize_losses,
 						min_seq_sep=args.min_seq_sep,  # P1-1
+						hard_negative_band=args.hard_negative_band, hard_negative_frac=args.hard_negative_frac,  # P2-2 hard negatives
 					)
 				if args.normalize_losses:
 					active_losses.append(1)
 					active_losses.append(6)  # disto term (2nd return of recon_loss_diag*) — was never appended, so the UW mask silently excluded it
 			
-			xloss = aa_reconstruction_loss(data['AA'].x, out['aa'], normalize=args.normalize_losses)
+			xloss = aa_reconstruction_loss(data['AA'].x, out['aa'], normalize=args.normalize_losses, label_smoothing=args.aa_label_smoothing, soft_targets=aa_soft_targets, rarity_alpha=args.aa_rarity_alpha)  # P2-1
 			if args.normalize_losses:
 				active_losses.append(0)
 			

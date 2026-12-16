@@ -166,6 +166,7 @@ class mk1_Encoder(torch.nn.Module):
 		learn_positions: bool = True,
 		# === Optional Features ===
 		fftin: bool = False,
+		structure_only_quantizer: bool = False,
 		**kwargs
 	):
 		super(mk1_Encoder, self).__init__()
@@ -190,6 +191,7 @@ class mk1_Encoder(torch.nn.Module):
 		self.learn_positions = learn_positions
 		self.edge_dim = edge_dim
 		self.fftin = fftin
+		self.structure_only_quantizer = structure_only_quantizer
 		
 
 
@@ -413,7 +415,15 @@ class mk1_Encoder(torch.nn.Module):
 		
 		# ===================== HEAD PROCESSING =====================
 		x = self.head['lin'](x)
-		x = self.head['out_dense'](torch.cat([x, x_dict['AA']], dim=1))
+		if self.structure_only_quantizer:
+			# P2-4: zero out the AA-identity channels so the quantizer sees only
+			# structure-derived features. Dimensions stay identical to the
+			# default path (out_dense / codebook shapes unchanged, so old and
+			# new checkpoints remain interchangeable).
+			_aa_for_quant = torch.zeros_like(x_dict['AA'])
+		else:
+			_aa_for_quant = x_dict['AA']
+		x = self.head['out_dense'](torch.cat([x, _aa_for_quant], dim=1))
 		batch = data['res'].batch if hasattr(data['res'], 'batch') and data['res'].batch is not None else torch.zeros(x.shape[0], dtype=torch.long, device=x.device)
 		
 		# Quantization
