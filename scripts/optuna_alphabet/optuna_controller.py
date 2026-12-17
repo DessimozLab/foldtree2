@@ -8,9 +8,11 @@ reference pool, compile substitution matrices) -> evaluate -> report.
 Objective: mean paired delta TCS (trial method minus AA) computed by the slim
 local runner (remote_runner.py) ON THIS PC against the frozen local family
 cohort (runs/optuna_alphabet/local_cohort/plan.json). Curnagl is dropped for
-this iteration. Search priority: RAxML evolutionary-model knobs
-(raxml_rate_het) and the compiled substitution matrix first, then loss
-weights / VQ knobs. The alphabet is FIXED at 40 symbols.
+this iteration. Search priority: alphabet size, RAxML evolutionary-model
+knobs (raxml_rate_het), and the compiled substitution matrix first, then
+loss weights / VQ knobs. Alphabet size is searched over the bench-v11
+anchors {10, 20, 30, 40, 50} (user directive 2026-12-17, superseding the
+fixed-40 iteration).
 
 Training baseline = the parameters in foldtree2/notebooks/experiments/
 test_monodecoders.ipynb (mirrored by configs/production_alphabet.yaml plus
@@ -47,8 +49,11 @@ PIPELINE = ROOT / 'scripts' / 'optuna_alphabet' / 'trial_pipeline.py'
 # Screening defaults: half set, fixed epochs/seed so trials stay comparable.
 SCREENING_EPOCHS = 40
 SCREENING_SEED = 0
-# The alphabet is FIXED at 40 symbols for this iteration (user directive).
-ALPHABET_SIZE = 40
+# Alphabet size: searched over the bench-v11 FT2 anchors (mean-TCS spread
+# ~7 pts across FT2_10..FT2_50 — the largest observed effect of any knob
+# family). User directive 2026-12-17 supersedes the fixed-40 iteration.
+ALPHABET_SIZE = 40  # v11 baseline; kept as one categorical anchor
+ALPHABET_SIZES = [10, 20, 30, 40, 50]
 # Deterministic first-N families (sorted ids) for local screening evaluation;
 # winning configurations get the full frozen cohort before deployment.
 LOCAL_EVAL_FAMILIES = 25
@@ -62,8 +67,9 @@ def define_search_space(trial):
         'epochs': SCREENING_EPOCHS,
         'seed': SCREENING_SEED,
         'val_seed': 7,
-        # Alphabet FIXED at 40 — never suggested (user directive).
-        'num_embeddings': ALPHABET_SIZE,
+        # Alphabet size: categorical over the v11 anchors (directive
+        # 2026-12-17; previously fixed at 40).
+        'num_embeddings': trial.suggest_categorical('num_embeddings', ALPHABET_SIZES),
         # Notebook baseline decoder architecture (test_monodecoders.ipynb),
         # fixed for every trial so all searches sit on the same baseline.
         'sequence_use_xsatransformer': True,
@@ -92,11 +98,18 @@ def define_search_space(trial):
         'aa_decoder_dropout': trial.suggest_float('aa_decoder_dropout', 0.0, 0.05),
         'sequence_dropout': trial.suggest_float('sequence_dropout', 0.0, 0.05),
     }
+    weight_mode = trial.suggest_categorical('weight_mode', ['none', 'henikoff'])
     spec_submat = {
         'fident_thresh': trial.suggest_float('fident_thresh', 0.20, 0.45),
         'pair_row': trial.suggest_categorical('pair_row', ['first', 'best']),
-        'weight_mode': trial.suggest_categorical('weight_mode', ['none', 'henikoff']),
-        'henikoff_tau': trial.suggest_float('henikoff_tau', 0.4, 0.8),
+        'weight_mode': weight_mode,
+        # tau is consumed only when weight_mode=henikoff. Evidence
+        # (hen_eval, 25 families, m100/+I): none->henikoff worth ~+0.4-0.6
+        # TCS, but tau 0.3/0.4/0.6 deltas are within noise. Suggest
+        # conditionally so TPE never spends a dimension on an inert value;
+        # range widened to cover the tested 0.3 anchor.
+        'henikoff_tau': (trial.suggest_float('henikoff_tau', 0.3, 0.8)
+                         if weight_mode == 'henikoff' else 0.6),
         'bg_mode': trial.suggest_categorical('bg_mode', ['accession', 'uniform']),
         'scaling_factor': trial.suggest_float('scaling_factor', 0.7, 1.3),
     }
@@ -116,8 +129,8 @@ def define_search_space(trial):
 
 
 def build_spec(trial_id, spec_training, spec_submat, spec_eval):
-    if int(spec_training['num_embeddings']) != ALPHABET_SIZE:
-        raise ValueError(f'alphabet is fixed at {ALPHABET_SIZE} symbols')
+    if int(spec_training['num_embeddings']) not in ALPHABET_SIZES:
+        raise ValueError(f'num_embeddings must be one of {ALPHABET_SIZES}')
     return {
         'trial_id': trial_id,
         'base_config': 'configs/production_alphabet.yaml',
@@ -271,7 +284,7 @@ def main():
 
     if args.dry_run:
         for i in range(args.n_samples):
-            sampler = optuna.samplers.TPESampler(seed=1234)
+            sampler = optuna.samplers.TPESampler(seed=1234 + i)
             study_tmp = optuna.create_study(study_name=f'dryrun-{i}', storage='sqlite:///:memory:',
                                             sampler=sampler, direction='maximize')
             t = study_tmp.ask()
