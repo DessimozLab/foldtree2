@@ -103,27 +103,24 @@ def define_search_space(trial):
         'fident_thresh': trial.suggest_float('fident_thresh', 0.20, 0.45),
         'pair_row': trial.suggest_categorical('pair_row', ['first', 'best']),
         'weight_mode': weight_mode,
-        # tau is consumed only when weight_mode=henikoff. Evidence
-        # (hen_eval, 25 families, m100/+I): none->henikoff worth ~+0.4-0.6
-        # TCS, but tau 0.3/0.4/0.6 deltas are within noise. Suggest
-        # conditionally so TPE never spends a dimension on an inert value;
-        # range widened to cover the tested 0.3 anchor.
-        'henikoff_tau': (trial.suggest_float('henikoff_tau', 0.3, 0.8)
-                         if weight_mode == 'henikoff' else 0.6),
+        # tau FIXED at 0.6 (user directive 2026-12-17, pre-run dimension
+        # reduction B5a): hen_eval showed tau 0.3/0.4/0.6 deltas within noise
+        # (bootstrap n=25: none->henikoff paired effects ~+0.4-0.6 TCS,
+        # t<2). TPE must not spend a dimension on an inert knob.
+        'henikoff_tau': 0.6,
         'bg_mode': trial.suggest_categorical('bg_mode', ['accession', 'uniform']),
         'scaling_factor': trial.suggest_float('scaling_factor', 0.7, 1.3),
     }
     spec_eval = {
-        # Consumed by the slim runner. The RAxML evolutionary model is the
-        # primary search axis. RAxML-NG 1.2.2 has no --search-rate flag, so the
-        # old raxml_plus_g/raxml_search_rate knobs are replaced by the rate
-        # heterogeneity category: '+I' (v11 baseline) | '+I+G4' | '+G4'.
-        'raxml_rate_het': trial.suggest_categorical('raxml_rate_het',
-                                                    ['+I', '+I+G4', '+G4']),
-        # MAFFT iterative-refinement passes: 0 = none, 1000 = v11 protocol.
-        # Plausible middle values informed by grid_starting_points.py results.
-        'mafft_maxiterate': trial.suggest_categorical('mafft_maxiterate',
-                                                      [0, 100, 400, 1000]),
+        # Eval protocol FIXED (user directive 2026-12-17, pre-run item B4):
+        # m100/m400/m1000 gave identical TCS on prod40 (grid evidence), and
+        # searching raxml_rate_het lets a trial "win" by picking a friendlier
+        # tree model instead of a better encoder/submat. Pinning to the
+        # reference protocol (m100/+I, starts 10, seed 42 supplied by the
+        # runner) makes the objective a pure model comparison, directly
+        # comparable to every existing reference arm (none/hen/grid/screen).
+        'raxml_rate_het': '+I',
+        'mafft_maxiterate': 100,
     }
     return spec_training, spec_submat, spec_eval
 
