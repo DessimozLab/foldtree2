@@ -1,0 +1,85 @@
+{
+  "n_families_common": 25,
+  "bootstrap_B": 10000,
+  "arms": {
+    "none": {
+      "mean": -6.2,
+      "sd_families": 9.452,
+      "se": 1.858,
+      "ci95": [
+        -9.88,
+        -2.6
+      ]
+    },
+    "HEN06": {
+      "mean": -5.8,
+      "sd_families": 9.539,
+      "se": 1.883,
+      "ci95": [
+        -9.56,
+        -2.24
+      ]
+    },
+    "HEN04": {
+      "mean": -5.84,
+      "sd_families": 9.512,
+      "se": 1.877,
+      "ci95": [
+        -9.64,
+        -2.32
+      ]
+    },
+    "HEN03": {
+      "mean": -5.56,
+      "sd_families": 9.548,
+      "se": 1.877,
+      "ci95": [
+        -9.36,
+        -2.16
+      ]
+    }
+  },
+  "paired_HEN06_vs_none": {
+    "mean": 0.4,
+    "sd_paired": 1.414,
+    "t_stat": 1.41,
+    "ci95": [
+      0.0,
+      1.04
+    ],
+    "n_needed_80pct": {
+      "0.3": 175,
+      "0.5": 63,
+      "1.0": 16
+    }
+  },
+  "paired_HEN04_vs_none": {
+    "mean": 0.36,
+    "sd_paired": 1.254,
+    "t_stat": 1.44,
+    "ci95": [
+      0.0,
+      0.92
+    ],
+    "n_needed_80pct": {
+      "0.3": 138,
+      "0.5": 50,
+      "1.0": 13
+    }
+  },
+  "paired_HEN03_vs_none": {
+    "mean": 0.64,
+    "sd_paired": 2.039,
+    "t_stat": 1.57,
+    "ci95": [
+      0.08,
+      1.52
+    ],
+    "n_needed_80pct": {
+      "0.3": 363,
+      "0.5": 131,
+      "1.0": 33
+    }
+  },
+  "verdict": "weight_mode effect NOT resolvable at n=25 -> expand families"
+}
