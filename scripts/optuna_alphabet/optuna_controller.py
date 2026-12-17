@@ -6,9 +6,13 @@ scripts/optuna_alphabet/trial_pipeline.py (train on the half set, encode the
 reference pool, compile substitution matrices) -> evaluate -> report.
 
 Objective: mean paired delta TCS (trial method minus AA) computed by the slim
-local runner (remote_runner.py) ON THIS PC against the frozen local family
-cohort (runs/optuna_alphabet/local_cohort/plan.json). Curnagl is dropped for
-this iteration. Search priority: alphabet size, RAxML evolutionary-model
+local runner (remote_runner.py) ON THIS PC against the stratified CATH+OMA
+cohort (runs/optuna_alphabet/stratified_cohort/plan.json: 200 v11 families,
+25 per dataset x divergence-quartile cell; user directive 2026-12-17).
+Evaluation is family-sharded across concurrent runner processes;
+per-quartile/per-dataset breakdowns are recorded as trial user attrs. The
+legacy sorted-25 slice (local_cohort) is frozen as a one-time reference.
+Search priority: alphabet size, RAxML evolutionary-model
 knobs (raxml_rate_het), and the compiled substitution matrix first, then
 loss weights / VQ knobs. Alphabet size is searched over the bench-v11
 anchors {10, 20, 30, 40, 50} (user directive 2026-12-17, superseding the
@@ -54,9 +58,13 @@ SCREENING_SEED = 0
 # family). User directive 2026-12-17 supersedes the fixed-40 iteration.
 ALPHABET_SIZE = 40  # v11 baseline; kept as one categorical anchor
 ALPHABET_SIZES = [10, 20, 30, 40, 50]
-# Deterministic first-N families (sorted ids) for local screening evaluation;
-# winning configurations get the full frozen cohort before deployment.
-LOCAL_EVAL_FAMILIES = 25
+# Stratified cohort evaluation (user directive 2026-12-17): the FULL
+# 200-family CATH+OMA cohort per trial, family-sharded across concurrent
+# runner processes into one shared output dir. Env overrides:
+# FT2_EVAL_SHARDS / FT2_EVAL_THREADS. The legacy sorted-25 slice is no
+# longer used for the objective (frozen as one-time reference).
+EVAL_SHARDS = int(os.environ.get('FT2_EVAL_SHARDS', '8'))
+EVAL_THREADS = int(os.environ.get('FT2_EVAL_THREADS', '2'))
 
 
 def define_search_space(trial):
@@ -197,44 +205,107 @@ def objective_local(trial, spec, root, gpu, controller_log):
 
 
 def evaluate_local(trial, spec, root, gpu, controller_log):
-    """Mean paired delta TCS via the slim runner ON THIS PC (frozen cohort)."""
+    """Mean paired delta TCS on the stratified 200-family cohort, sharded.
+
+    Family-sharded across EVAL_SHARDS concurrent runner processes into one
+    shared output dir (disjoint family sets -> no write races; AA rows are
+    provenance-gated per family, so the baseline is computed once per cohort
+    and reused by later trials). Failed shards retry once (provenance makes
+    retries cheap: completed family stages are skipped). Deltas are computed
+    from raw score rows (avoids --aggregate races between shards), with
+    per-quartile and per-dataset breakdowns recorded as trial user attrs.
+    """
     trial_id = spec['trial_id']
-    plan = root / 'local_cohort' / 'plan.json'
+    plan = root / 'stratified_cohort' / 'plan.json'
     if not plan.is_file():
         raise FileNotFoundError(
-            f'local cohort plan missing: {plan}; build it with '
-            'scripts/optuna_alphabet/build_local_cohort.py first')
+            f'stratified cohort plan missing: {plan}; build it with '
+            'scripts/optuna_alphabet/build_stratified_cohort.py first')
     cohort = json.loads(plan.read_text())
-    family_ids = sorted(cohort['families'])[:LOCAL_EVAL_FAMILIES]
+    family_ids = sorted(cohort['families'])
     if not family_ids:
-        raise ValueError('local cohort plan contains no families')
-    fam_file = root / trial_id / 'families.txt'
-    fam_file.parent.mkdir(parents=True, exist_ok=True)
-    fam_file.write_text('\n'.join(family_ids) + '\n')
-    cmd = [sys.executable, '-u',
-           str(ROOT / 'scripts' / 'optuna_alphabet' / 'remote_runner.py'),
-           '--plan', str(plan), '--output-dir', str(root / trial_id / 'tcs'),
-           '--families', '@' + str(fam_file), '--methods', f'AA,{trial_id}',
-           '--bundle', str(root / trial_id / 'bundle'), '--trial-name', trial_id,
-           '--knobs', json.dumps(spec.get('eval', {})), '--aggregate']
+        raise ValueError('stratified cohort plan contains no families')
+    trial_dir = root / trial_id
+    out_dir = trial_dir / 'tcs'
+    shard_dir = trial_dir / 'shards'
+    shard_dir.mkdir(parents=True, exist_ok=True)
+    trial_dir.mkdir(parents=True, exist_ok=True)
+    (trial_dir / 'families.txt').write_text('\n'.join(family_ids) + '\n')
     env = dict(os.environ)
     env['CUDA_VISIBLE_DEVICES'] = str(gpu)
+    n_shards = max(1, min(EVAL_SHARDS, len(family_ids)))
+    # Round-robin so each shard mixes quartiles/datasets (balanced load).
+    shards = [family_ids[i::n_shards] for i in range(n_shards)]
+    attempts = {i: 0 for i in range(n_shards)}
+    pending = list(range(n_shards))
+    while pending:
+        running = {}
+        for idx in pending:
+            fam_file = shard_dir / f'shard_{idx}.txt'
+            fam_file.write_text('\n'.join(shards[idx]) + '\n')
+            cmd = [sys.executable, '-u',
+                   str(ROOT / 'scripts' / 'optuna_alphabet' / 'remote_runner.py'),
+                   '--plan', str(plan), '--output-dir', str(out_dir),
+                   '--families', '@' + str(fam_file), '--methods', f'AA,{trial_id}',
+                   '--bundle', str(trial_dir / 'bundle'), '--trial-name', trial_id,
+                   '--knobs', json.dumps(spec.get('eval', {})),
+                   '--threads', str(EVAL_THREADS)]
+            shard_log = f'{controller_log}.shard{idx}'
+            fh = open(shard_log, 'a')  # kept open for the subprocess stdout
+            fh.write(f'\n===== runner shard {idx} @ {time.strftime("%F %T")} =====\n')
+            fh.write(' '.join(map(str, cmd)) + '\n')
+            fh.flush()
+            proc = subprocess.Popen(cmd, cwd=ROOT, stdout=fh,
+                                    stderr=subprocess.STDOUT, env=env)
+            running[idx] = (proc, fh)
+        still_pending = []
+        for idx, (proc, fh) in running.items():
+            rc = proc.wait()
+            fh.close()
+            if rc != 0:
+                attempts[idx] += 1
+                if attempts[idx] >= 2:
+                    raise RuntimeError(
+                        f'eval shard {idx} failed rc={rc} after retries; see '
+                        f'{shard_log} (partial rows kept in {out_dir})')
+                with open(controller_log, 'a') as fh:
+                    fh.write(f'[controller] shard {idx} rc={rc}; retrying once\n')
+                still_pending.append(idx)
+        pending = still_pending
+    if str(ROOT / 'scripts' / 'optuna_alphabet') not in sys.path:
+        sys.path.insert(0, str(ROOT / 'scripts' / 'optuna_alphabet'))
+    from grid_starting_points import per_family_deltas, score_rows
+    rows = score_rows(out_dir)
+    pf = per_family_deltas(rows, rows, trial_id)
+    paired = [r for r in pf if r.get('paired')]
+    if not paired:
+        raise RuntimeError('stratified eval produced no paired TCS families')
+    deltas = {r['family']: r['delta_score'] for r in paired}
+    mean_delta = sum(deltas.values()) / len(deltas)
+    strat = cohort.get('stratification', {})
+    by_quartile, by_dataset = {}, {}
+    for fam, d in deltas.items():
+        info = strat.get(fam, {})
+        for bucket, key in ((by_quartile, info.get('quartile')),
+                            (by_dataset, info.get('dataset'))):
+            if key:
+                bucket.setdefault(key, []).append(d)
+    breakdown = {
+        'by_quartile': {k: round(sum(v) / len(v), 4) for k, v in sorted(by_quartile.items())},
+        'by_dataset': {k: round(sum(v) / len(v), 4) for k, v in sorted(by_dataset.items())},
+    }
+    root_deltas = [r['delta_root_score'] for r in paired
+                   if r.get('delta_root_score') is not None]
+    trial.set_user_attr('paired_families', len(paired))
+    trial.set_user_attr('undefined_families', len(pf) - len(paired))
+    trial.set_user_attr('mean_delta_root_score',
+                        sum(root_deltas) / len(root_deltas) if root_deltas else None)
+    trial.set_user_attr('delta_breakdown', breakdown)
+    trial.set_user_attr('n_families_evaluated', len(deltas))
     with open(controller_log, 'a') as fh:
-        fh.write(f'\n===== local runner @ {time.strftime("%F %T")} =====\n')
-        fh.write(' '.join(map(str, cmd)) + '\n')
-        fh.flush()
-        rc = subprocess.run(cmd, cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT,
-                            env=env).returncode
-    if rc != 0:
-        raise RuntimeError(f'local runner failed rc={rc}; see {controller_log}')
-    summary = json.loads((root / trial_id / 'tcs' / 'summary.json').read_text())
-    entry = summary['deltas'][trial_id]
-    if not entry['paired_families']:
-        raise RuntimeError('local runner produced no paired TCS families')
-    trial.set_user_attr('paired_families', entry['paired_families'])
-    trial.set_user_attr('undefined_families', entry['undefined_families'])
-    trial.set_user_attr('mean_delta_root_score', entry.get('mean_delta_root_score'))
-    return entry['mean_delta_score']
+        fh.write(f'[controller] {trial_id}: mean_delta={mean_delta:.4f} '
+                 f'n={len(deltas)} breakdown={breakdown}\n')
+    return mean_delta
 
 
 def report(study, root):
