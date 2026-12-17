@@ -13,8 +13,11 @@ gotchas that silently corrupt comparisons. Helper module:
 ## Row layout and helpers
 
 Score rows live at `<output>/families/<fid>/<method>/tcs/score.json` with
-`score` (TCS, higher better), `root_score`, `root_score_nr`, `score_status`
-(`defined` required for pairing), `method`, `family`.
+`score` (TCS, higher better), `root_score` (taxonomy-overlap sum: path
+accumulation of `len(lineage)` per leaf, `foldtree2/src/trees/treescore.py`),
+`root_score_nr` (**non-redundant** root score — removes the contribution of
+lineage info shared by all leaves; user clarification 2026-12-17),
+`score_status` (`defined` required for pairing), `method`, `family`.
 `score_rows(root)` globs exactly one level (`families/*/*/tcs/...`).
 `per_family_deltas(baseline_rows, combo_rows, trial_name)` pairs on family
 and **hardcodes the baseline method tag `'AA'`** — to compare an arm against
