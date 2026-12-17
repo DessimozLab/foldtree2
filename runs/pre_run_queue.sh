@@ -16,7 +16,10 @@
 # 4 pool encodes). Trim candidates, in order: OAT phase 1, seed2.
 set -uo pipefail
 cd /home/dmoi/projects/foldtree2
+# conda's activate.d hooks reference unset vars (ADDR2LINE); relax nounset around activation
+set +u
 source /home/dmoi/miniforge3/etc/profile.d/conda.sh && conda activate foldtree2
+set -u
 PY=python
 CK=runs/optuna_alphabet/pre_run_checks
 LOG=$CK/logs
