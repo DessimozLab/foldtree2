@@ -31,6 +31,12 @@ Working tree at verification: modified `.gitignore`, untracked `scripts/vault-se
    disabled due to Linux security concerns" SSH banner, 2026-12-17) —
    watcher `runs/cluster_access_watch.sh` polls every 6 h and reports on
    restore; user approved a dedicated SSH key for post-restore rsync.
-3. **Pre-run queue running** (`runs/pre_run_queue.sh`, gated behind A/B
-   trainings + screen evals): B6 seeds, B7 loss OAT, C11 smoke →
-   `queue_report.md` expected ~2026-12-18 afternoon.
+3. **Pre-run queue + mk2 rerun ordering flipped** (user directive,
+   2026-12-17 evening): the original mk2ab died at epoch 25/40 (CUDA OOM,
+   mk2 schema ~13-15 GiB stacked on aadec ~9-11 GiB); no resume support →
+   clean 40-epoch rerun. `runs/mk2_rerun_chain.sh` (v2, `c4cf0af`) waits
+   for aadec150 to finish, launches mk2 SOLO on GPU1, then autonomously
+   restarts `runs/pre_run_queue.sh` (gate holds while mk2 runs).
+   Consequence: mk2 A/B verdict ~2026-12-18 morning; queue report
+   (`queue_report.md`: B6 seeds, B7 loss OAT, C11 smoke) ~2026-12-19
+   evening.
