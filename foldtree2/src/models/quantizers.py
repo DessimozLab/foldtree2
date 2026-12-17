@@ -240,6 +240,25 @@ def usage_entropy_from_qpad(q_pad, mask, eps=1e-8):
 
 
 class VectorQuantizerEMA(nn.Module):
+	# Class-level fallbacks for the anti-collapse attributes: instances pickled
+	# BEFORE these options existed (restored via torch.load(weights_only=False),
+	# which bypasses __init__) would lack them in the restored __dict__ and
+	# AttributeError in forward. Instance __init__ always sets the same values,
+	# so fresh behavior is unchanged; stale pickles restore with historical
+	# semantics.
+	vq_init = 'uniform_k'
+	reset_strategy = 'randn'
+	reset_periodic = False
+	reset_interval = 500
+	anneal_steps = 0
+	anneal_tau_start = None
+	cosine_vq = False
+	rotation_renorm = False
+	_global_step = 0
+	_lazy_init_done = False
+	_tau_start_est = None
+	_tau_eff_used = None
+
 	def __init__(self, num_embeddings, embedding_dim, commitment_cost,
 			decay=0.99, 
 			epsilon=1e-5, 

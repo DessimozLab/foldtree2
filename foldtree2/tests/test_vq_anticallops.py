@@ -239,6 +239,31 @@ def test_cosine_forward_ste_and_renorm():
 
 # ---------------- diagnostics ----------------
 
+def test_stale_pickled_instance_gets_class_defaults():
+    # torch.load(weights_only=False) restores pickles bypassing __init__;
+    # instances saved before the anti-collapse attrs must still run forward
+    # with historical semantics via class-level fallbacks.
+    q = _mk()
+    for attr in ('vq_init', 'reset_strategy', 'reset_periodic', 'reset_interval',
+                 'anneal_steps', 'anneal_tau_start', 'cosine_vq', 'rotation_renorm',
+                 '_global_step', '_lazy_init_done', '_tau_start_est', '_tau_eff_used'):
+        q.__dict__.pop(attr, None)
+    assert q.vq_init == 'uniform_k' and q.cosine_vq is False
+    assert q.reset_periodic is False and q.anneal_steps == 0
+    assert q._global_step == 0 and q._tau_start_est is None
+    q.train()
+    quantized, loss = q(_x(), batch=_batch())
+    assert torch.isfinite(loss)
+    assert q._global_step == 1  # instance attr materialized on increment
+
+
+def test_fresh_init_shadows_class_defaults():
+    q = _mk(vq_init='uniform_unit', cosine_vq=True, reset_periodic=True)
+    for attr in ('vq_init', 'cosine_vq', 'reset_periodic'):
+        assert attr in q.__dict__, f"{attr} must be an instance attr"
+    assert q.vq_init == 'uniform_unit' and q.cosine_vq is True and q.reset_periodic is True
+
+
 def test_diagnostics_zero_counts():
     q = _mk()
     d = q.vq_usage_diagnostics()

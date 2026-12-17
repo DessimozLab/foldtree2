@@ -19,7 +19,9 @@ echo "[mk2-chain] $(date '+%F %T') aadec150 gone; 30s GPU-release grace" >> "$LO
 sleep 30
 source /home/dmoi/miniforge3/etc/profile.d/conda.sh
 conda activate foldtree2
-export CUDA_VISIBLE_DEVICES=1
+# NOTE 2026-12-17: removed `export CUDA_VISIBLE_DEVICES=1` — training.yaml pins
+# device cuda:1; masking makes 'cuda:1' invalid and preflight exits 1 silently.
+# GPU1 exclusivity comes from the config + the aadec-completion gate, not masking.
 echo "[mk2-chain] $(date '+%F %T') preflight" >> "$LOG"
 if ! python -m foldtree2.learn_monodecoder --config runs/gpuq_mk2ab/training.yaml \
     --preflight-only > runs/ab_logs/gpuq_mk2ab_rerun_preflight.log 2>&1; then
