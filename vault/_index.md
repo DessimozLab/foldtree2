@@ -26,6 +26,8 @@ Navigation hub for the FoldTree2 vault (conventions: [[vault-conventions]]).
   script map.
 - [[tcs-noise-and-deltas]] — TCS delta methodology, noise floor, baseline
   and row-layout gotchas.
+- [[vq-anti-collapse-options]] — VQ init/reset/anneal/cosine knobs (all
+  opt-in, defaults historical) + per-epoch usage diagnostics.
 
 ## insights/
 
