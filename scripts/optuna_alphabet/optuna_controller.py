@@ -108,16 +108,32 @@ def define_search_space(trial):
     }
     weight_mode = trial.suggest_categorical('weight_mode', ['none', 'henikoff'])
     spec_submat = {
+        # KEPT dims (2): fident_thresh has matrix-side leverage (pair counts
+        # vary ±30%; OAT screen 2026-12-17 vs none: 0.20 -> +0.20 dTCS,
+        # 0.45 -> -0.72 — weak but directional; the 200-family cohort
+        # re-resolves it). weight_mode: henikoff OAT deltas +0.36..+0.64
+        # (t=1.4-1.6 at n=25); at n=200 the paired SE shrinks ~2.8x, so a
+        # real effect becomes resolvable.
         'fident_thresh': trial.suggest_float('fident_thresh', 0.20, 0.45),
-        'pair_row': trial.suggest_categorical('pair_row', ['first', 'best']),
         'weight_mode': weight_mode,
         # tau FIXED at 0.6 (user directive 2026-12-17, pre-run dimension
         # reduction B5a): hen_eval showed tau 0.3/0.4/0.6 deltas within noise
         # (bootstrap n=25: none->henikoff paired effects ~+0.4-0.6 TCS,
         # t<2). TPE must not spend a dimension on an inert knob.
         'henikoff_tau': 0.6,
-        'bg_mode': trial.suggest_categorical('bg_mode', ['accession', 'uniform']),
-        'scaling_factor': trial.suggest_float('scaling_factor', 0.7, 1.3),
+        # PRUNED dims (B5b, OAT submat screen 2026-12-17, paired bootstrap
+        # n=25 vs the none reference grid_prod40/PROD40_m100__I; evidence:
+        # runs/optuna_alphabet/submat_screen/bootstrap_screen_verdicts.json):
+        # - pair_row 'best': compiles the IDENTICAL matrix (mean|delta|=
+        #   0.000, r=1.000); dTCS +0.08 — structurally inert.
+        # - bg_mode 'uniform': changes the matrix heavily (r=0.480, log-odds
+        #   range [-4.82, 2.84]) but dTCS -0.04 [-1.32, +1.08] — no
+        #   objective effect (its +6.76 dRoot shift is off-objective).
+        # - scaling_factor 0.7/1.3: -0.36/+0.36 dTCS, CIs straddle 0;
+        #   matrix nearly identical (r~0.99) — scaling is RAxML-side only.
+        'pair_row': 'first',
+        'bg_mode': 'accession',
+        'scaling_factor': 1.0,
     }
     spec_eval = {
         # Eval protocol FIXED (user directive 2026-12-17, pre-run item B4):

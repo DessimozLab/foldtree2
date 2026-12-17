@@ -1,0 +1,1147 @@
+{
+  "screen": "submat-knob-oat-2026-12-17",
+  "knobs": {
+    "mafft_maxiterate": 100,
+    "raxml_rate_het": "+I",
+    "raxml_starts": 10,
+    "raxml_seed": 42
+  },
+  "reference_prod40_none_m100_I": {
+    "paired_families": 25,
+    "undefined_families": 0,
+    "missing_families": 0,
+    "mean_delta_score": -6.2,
+    "mean_delta_root_score": -38.04,
+    "mean_delta_root_score_nr": -20.04
+  },
+  "variants": {
+    "FID020": {
+      "description": "fident_thresh 0.30 -> 0.20",
+      "variant_flags": {
+        "--fident_thresh": "0.20"
+      },
+      "matrix_diag": {
+        "distance_to_none": {
+          "mean_abs_diff": 0.0013633951219512194,
+          "max_abs_diff": 0.025086999999999998,
+          "pearson_r": 0.9957944122264585
+        },
+        "total_pair_counts": 9052869.0,
+        "nonzero_pairs": 1600,
+        "log_odds_min": -3.1421080931862386,
+        "log_odds_max": 2.928285601914146,
+        "mean_diagonal_score": 1.7231861745578811,
+        "mean_off_diagonal_score": -0.3267192932664554,
+        "files_processed": 20349
+      },
+      "aggregate_vs_aa": {
+        "paired_families": 25,
+        "undefined_families": 0,
+        "missing_families": 0,
+        "mean_delta_score": -6.0,
+        "mean_delta_root_score": -36.84,
+        "mean_delta_root_score_nr": -19.48
+      },
+      "aggregate_vs_none": {
+        "paired_families": 0,
+        "undefined_families": 0,
+        "missing_families": 25,
+        "mean_delta_score": null,
+        "mean_delta_root_score": null,
+        "mean_delta_root_score_nr": null
+      },
+      "per_family_vs_none": [
+        {
+          "family": "1003993",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1003995",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1013205",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1026744",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1032103",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1041721",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1044643",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1049256",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1049443",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1058813",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1059708",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1066375",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067223",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067224",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067279",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067286",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067291",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067292",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067298",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067301",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067302",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067306",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067308",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067310",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067313",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        }
+      ]
+    },
+    "FID045": {
+      "description": "fident_thresh 0.30 -> 0.45",
+      "variant_flags": {
+        "--fident_thresh": "0.45"
+      },
+      "matrix_diag": {
+        "distance_to_none": {
+          "mean_abs_diff": 0.0011063609756097562,
+          "max_abs_diff": 0.024784,
+          "pearson_r": 0.9971701392583949
+        },
+        "total_pair_counts": 16721205.0,
+        "nonzero_pairs": 1600,
+        "log_odds_min": -3.4288136598362784,
+        "log_odds_max": 3.6810740213750615,
+        "mean_diagonal_score": 2.1673854250662976,
+        "mean_off_diagonal_score": -0.48370518021767894,
+        "files_processed": 20349
+      },
+      "aggregate_vs_aa": {
+        "paired_families": 25,
+        "undefined_families": 0,
+        "missing_families": 0,
+        "mean_delta_score": -6.92,
+        "mean_delta_root_score": -38.44,
+        "mean_delta_root_score_nr": -21.16
+      },
+      "aggregate_vs_none": {
+        "paired_families": 0,
+        "undefined_families": 0,
+        "missing_families": 25,
+        "mean_delta_score": null,
+        "mean_delta_root_score": null,
+        "mean_delta_root_score_nr": null
+      },
+      "per_family_vs_none": [
+        {
+          "family": "1003993",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1003995",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1013205",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1026744",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1032103",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1041721",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1044643",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1049256",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1049443",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1058813",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1059708",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1066375",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067223",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067224",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067279",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067286",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067291",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067292",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067298",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067301",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067302",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067306",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067308",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067310",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067313",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        }
+      ]
+    },
+    "PAIRBEST": {
+      "description": "pair_row first -> best",
+      "variant_flags": {
+        "--pair_row": "best"
+      },
+      "matrix_diag": {
+        "distance_to_none": {
+          "mean_abs_diff": 0.0,
+          "max_abs_diff": 0.0,
+          "pearson_r": 1.0
+        },
+        "total_pair_counts": 13281544.0,
+        "nonzero_pairs": 1600,
+        "log_odds_min": -3.297975317449438,
+        "log_odds_max": 3.3952689905062527,
+        "mean_diagonal_score": 1.9575776438636265,
+        "mean_off_diagonal_score": -0.4079900619423268,
+        "files_processed": 20349
+      },
+      "aggregate_vs_aa": {
+        "paired_families": 25,
+        "undefined_families": 0,
+        "missing_families": 0,
+        "mean_delta_score": -6.12,
+        "mean_delta_root_score": -37.32,
+        "mean_delta_root_score_nr": -19.4
+      },
+      "aggregate_vs_none": {
+        "paired_families": 0,
+        "undefined_families": 0,
+        "missing_families": 25,
+        "mean_delta_score": null,
+        "mean_delta_root_score": null,
+        "mean_delta_root_score_nr": null
+      },
+      "per_family_vs_none": [
+        {
+          "family": "1003993",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1003995",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1013205",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1026744",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1032103",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1041721",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1044643",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1049256",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1049443",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1058813",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1059708",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1066375",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067223",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067224",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067279",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067286",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067291",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067292",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067298",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067301",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067302",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067306",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067308",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067310",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067313",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        }
+      ]
+    },
+    "BGUNIF": {
+      "description": "bg_mode accession -> uniform",
+      "variant_flags": {
+        "--bg_mode": "uniform"
+      },
+      "matrix_diag": {
+        "distance_to_none": {
+          "mean_abs_diff": 0.014333780487804879,
+          "max_abs_diff": 0.114263,
+          "pearson_r": 0.4799881368831956
+        },
+        "total_pair_counts": 13281544.0,
+        "nonzero_pairs": 1600,
+        "log_odds_min": -4.819434432695583,
+        "log_odds_max": 2.8424156869105395,
+        "mean_diagonal_score": 1.699492882672039,
+        "mean_off_diagonal_score": -0.6660748231339121,
+        "files_processed": 20349
+      },
+      "aggregate_vs_aa": {
+        "paired_families": 25,
+        "undefined_families": 0,
+        "missing_families": 0,
+        "mean_delta_score": -6.24,
+        "mean_delta_root_score": -31.28,
+        "mean_delta_root_score_nr": -20.08
+      },
+      "aggregate_vs_none": {
+        "paired_families": 0,
+        "undefined_families": 0,
+        "missing_families": 25,
+        "mean_delta_score": null,
+        "mean_delta_root_score": null,
+        "mean_delta_root_score_nr": null
+      },
+      "per_family_vs_none": [
+        {
+          "family": "1003993",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1003995",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1013205",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1026744",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1032103",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1041721",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1044643",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1049256",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1049443",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1058813",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1059708",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1066375",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067223",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067224",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067279",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067286",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067291",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067292",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067298",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067301",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067302",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067306",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067308",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067310",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067313",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        }
+      ]
+    },
+    "SCALE07": {
+      "description": "scaling_factor 1.0 -> 0.7",
+      "variant_flags": {
+        "--scaling_factor": "0.7"
+      },
+      "matrix_diag": {
+        "distance_to_none": {
+          "mean_abs_diff": 0.003756339024390244,
+          "max_abs_diff": 0.068589,
+          "pearson_r": 0.984548655472362
+        },
+        "total_pair_counts": 13281544.0,
+        "nonzero_pairs": 1600,
+        "log_odds_min": -3.297975317449438,
+        "log_odds_max": 3.3952689905062527,
+        "mean_diagonal_score": 1.9575776438636265,
+        "mean_off_diagonal_score": -0.4079900619423268,
+        "files_processed": 20349
+      },
+      "aggregate_vs_aa": {
+        "paired_families": 25,
+        "undefined_families": 0,
+        "missing_families": 0,
+        "mean_delta_score": -6.56,
+        "mean_delta_root_score": -37.96,
+        "mean_delta_root_score_nr": -20.2
+      },
+      "aggregate_vs_none": {
+        "paired_families": 0,
+        "undefined_families": 0,
+        "missing_families": 25,
+        "mean_delta_score": null,
+        "mean_delta_root_score": null,
+        "mean_delta_root_score_nr": null
+      },
+      "per_family_vs_none": [
+        {
+          "family": "1003993",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1003995",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1013205",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1026744",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1032103",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1041721",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1044643",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1049256",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1049443",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1058813",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1059708",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1066375",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067223",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067224",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067279",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067286",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067291",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067292",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067298",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067301",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067302",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067306",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067308",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067310",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067313",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        }
+      ]
+    },
+    "SCALE13": {
+      "description": "scaling_factor 1.0 -> 1.3",
+      "variant_flags": {
+        "--scaling_factor": "1.3"
+      },
+      "matrix_diag": {
+        "distance_to_none": {
+          "mean_abs_diff": 0.0038667463414634147,
+          "max_abs_diff": 0.106298,
+          "pearson_r": 0.9878381552262067
+        },
+        "total_pair_counts": 13281544.0,
+        "nonzero_pairs": 1600,
+        "log_odds_min": -3.297975317449438,
+        "log_odds_max": 3.3952689905062527,
+        "mean_diagonal_score": 1.9575776438636265,
+        "mean_off_diagonal_score": -0.4079900619423268,
+        "files_processed": 20349
+      },
+      "aggregate_vs_aa": {
+        "paired_families": 25,
+        "undefined_families": 0,
+        "missing_families": 0,
+        "mean_delta_score": -5.84,
+        "mean_delta_root_score": -33.28,
+        "mean_delta_root_score_nr": -19.12
+      },
+      "aggregate_vs_none": {
+        "paired_families": 0,
+        "undefined_families": 0,
+        "missing_families": 25,
+        "mean_delta_score": null,
+        "mean_delta_root_score": null,
+        "mean_delta_root_score_nr": null
+      },
+      "per_family_vs_none": [
+        {
+          "family": "1003993",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1003995",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1013205",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1026744",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1032103",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1041721",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1044643",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1049256",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1049443",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1058813",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1059708",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1066375",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067223",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067224",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067279",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067286",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067291",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067292",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067298",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067301",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067302",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067306",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067308",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067310",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        },
+        {
+          "family": "1067313",
+          "aa_status": "missing",
+          "trial_status": "defined",
+          "paired": false
+        }
+      ]
+    }
+  }
+}

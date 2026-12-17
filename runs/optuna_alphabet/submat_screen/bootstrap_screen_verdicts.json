@@ -1,0 +1,231 @@
+{
+  "none_reference": {
+    "source": "grid_prod40/PROD40_m100__I",
+    "mean_vs_aa": -6.2
+  },
+  "FID020": {
+    "change": "fident 0.30->0.20",
+    "vs_none_delta_score": {
+      "mean": 0.2,
+      "se_boot": 0.965,
+      "ci95": [
+        -1.68,
+        2.12
+      ],
+      "t": 0.21,
+      "n": 25,
+      "resolvable": false
+    },
+    "vs_none_delta_root_score": {
+      "mean": 1.2,
+      "se_boot": 3.449,
+      "ci95": [
+        -5.68,
+        7.92
+      ],
+      "t": 0.35,
+      "n": 25,
+      "resolvable": false
+    }
+  },
+  "FID045": {
+    "change": "fident 0.30->0.45",
+    "vs_none_delta_score": {
+      "mean": -0.72,
+      "se_boot": 0.779,
+      "ci95": [
+        -2.44,
+        0.56
+      ],
+      "t": -0.92,
+      "n": 25,
+      "resolvable": false
+    },
+    "vs_none_delta_root_score": {
+      "mean": -0.4,
+      "se_boot": 3.147,
+      "ci95": [
+        -6.4,
+        6.0
+      ],
+      "t": -0.13,
+      "n": 25,
+      "resolvable": false
+    }
+  },
+  "PAIRBEST": {
+    "change": "pair_row first->best",
+    "vs_none_delta_score": {
+      "mean": 0.08,
+      "se_boot": 0.079,
+      "ci95": [
+        0.0,
+        0.24
+      ],
+      "t": 1.02,
+      "n": 25,
+      "resolvable": false
+    },
+    "vs_none_delta_root_score": {
+      "mean": 0.72,
+      "se_boot": 0.511,
+      "ci95": [
+        0.0,
+        1.92
+      ],
+      "t": 1.41,
+      "n": 25,
+      "resolvable": false
+    }
+  },
+  "BGUNIF": {
+    "change": "bg_mode accession->uniform",
+    "vs_none_delta_score": {
+      "mean": -0.04,
+      "se_boot": 0.616,
+      "ci95": [
+        -1.321,
+        1.08
+      ],
+      "t": -0.06,
+      "n": 25,
+      "resolvable": false
+    },
+    "vs_none_delta_root_score": {
+      "mean": 6.76,
+      "se_boot": 4.17,
+      "ci95": [
+        -1.32,
+        14.84
+      ],
+      "t": 1.62,
+      "n": 25,
+      "resolvable": false
+    }
+  },
+  "SCALE07": {
+    "change": "scaling 1.0->0.7",
+    "vs_none_delta_score": {
+      "mean": -0.36,
+      "se_boot": 0.534,
+      "ci95": [
+        -1.52,
+        0.52
+      ],
+      "t": -0.67,
+      "n": 25,
+      "resolvable": false
+    },
+    "vs_none_delta_root_score": {
+      "mean": 0.08,
+      "se_boot": 1.966,
+      "ci95": [
+        -3.96,
+        3.72
+      ],
+      "t": 0.04,
+      "n": 25,
+      "resolvable": false
+    }
+  },
+  "SCALE13": {
+    "change": "scaling 1.0->1.3",
+    "vs_none_delta_score": {
+      "mean": 0.36,
+      "se_boot": 0.42,
+      "ci95": [
+        -0.24,
+        1.28
+      ],
+      "t": 0.86,
+      "n": 25,
+      "resolvable": false
+    },
+    "vs_none_delta_root_score": {
+      "mean": 4.76,
+      "se_boot": 2.406,
+      "ci95": [
+        0.92,
+        10.081
+      ],
+      "t": 1.98,
+      "n": 25,
+      "resolvable": true
+    }
+  },
+  "HEN03": {
+    "change": "weight_mode henikoff",
+    "vs_none_delta_score": {
+      "mean": 0.64,
+      "se_boot": 0.399,
+      "ci95": [
+        0.08,
+        1.56
+      ],
+      "t": 1.6,
+      "n": 25,
+      "resolvable": true
+    },
+    "vs_none_delta_root_score": {
+      "mean": 2.56,
+      "se_boot": 1.569,
+      "ci95": [
+        -0.48,
+        5.68
+      ],
+      "t": 1.63,
+      "n": 25,
+      "resolvable": false
+    }
+  },
+  "HEN04": {
+    "change": "weight_mode henikoff",
+    "vs_none_delta_score": {
+      "mean": 0.36,
+      "se_boot": 0.244,
+      "ci95": [
+        0.0,
+        0.92
+      ],
+      "t": 1.48,
+      "n": 25,
+      "resolvable": false
+    },
+    "vs_none_delta_root_score": {
+      "mean": 2.04,
+      "se_boot": 1.119,
+      "ci95": [
+        0.0,
+        4.44
+      ],
+      "t": 1.82,
+      "n": 25,
+      "resolvable": false
+    }
+  },
+  "HEN06": {
+    "change": "weight_mode henikoff",
+    "vs_none_delta_score": {
+      "mean": 0.4,
+      "se_boot": 0.278,
+      "ci95": [
+        0.0,
+        1.04
+      ],
+      "t": 1.44,
+      "n": 25,
+      "resolvable": false
+    },
+    "vs_none_delta_root_score": {
+      "mean": -0.16,
+      "se_boot": 1.496,
+      "ci95": [
+        -3.44,
+        2.24
+      ],
+      "t": -0.11,
+      "n": 25,
+      "resolvable": false
+    }
+  }
+}
