@@ -59,3 +59,9 @@ Working tree at verification: modified `.gitignore`, untracked `scripts/vault-se
    Stale ckpts quarantined to `runs/gpuq_mk2ab_oom1541_quarantine/` (local);
    mk2 relaunched manually **fresh** 18:36 (ETA ~00:30), pre-run queue
    launched 18:38 and gating on mk2 as designed.
+4. **mk2 A/B verdict: large win** (rerun exit 0 at 23:05, 4.5 h). Identical
+   structures/splits verified; best_val 7.012→5.772, aa_acc 0.629→0.660,
+   all components improved. First run with VQ diagnostics (eff. alphabet
+   36.31/40 ≈ legacy 36.44). Details + migration implications:
+   [[mk2-converter-ab]]. Pre-run queue passed all gates 23:08 and is in
+   Phase A (seed0/seed1 trainings, 2-parallel).

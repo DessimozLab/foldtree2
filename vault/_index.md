@@ -36,6 +36,8 @@ Navigation hub for the FoldTree2 vault (conventions: [[vault-conventions]]).
 - [[vault-as-working-memory]] — why/how this vault works.
 - [[aa-decoder-width-150]] — width 100→150 single-variable verdict
   (mixed: total val loss −0.124 but AA branch worse).
+- [[mk2-converter-ab]] — mk2 schema A/B: large win on identical
+  structures/splits (best_val −1.24, aa_acc +3.1 pp); migration armed.
 
 ## ref/
 
