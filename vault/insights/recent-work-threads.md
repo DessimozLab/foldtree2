@@ -40,3 +40,22 @@ Working tree at verification: modified `.gitignore`, untracked `scripts/vault-se
    Consequence: mk2 A/B verdict ~2026-12-18 morning; queue report
    (`queue_report.md`: B6 seeds, B7 loss OAT, C11 smoke) ~2026-12-19
    evening.
+
+## 2026-12-17 night update
+
+1. **VQ anti-collapse + usage diagnostics landed** (`2886b08` code,
+   `104815f` vault): opt-in init/reset/anneal/cosine knobs (defaults
+   historically exact, 22 tests) + per-epoch `VQ/*` TB scalars and
+   `vq_diagnostics.json`. Details: [[vq-anti-collapse-options]].
+2. **aadec150 finished** (18:28, exit 0): width-150 verdict mixed/near-
+   neutral → [[aa-decoder-width-150]].
+3. **mk2 rerun chain preflight failed** (18:28) — two stacked causes:
+   (a) `learn_monodecoder` auto-resumes from `<output>/checkpoints/*_best_*.pt`
+   via `torch.load(weights_only=False)` (bypasses `__init__`), so the crashed
+   run's pre-anti-collapse pickle lacked the new quantizer attrs →
+   AttributeError in forward; fixed with class-level fallback attrs
+   (`47a9bdc`, protects old-checkpoint eval paths too). (b) chain script's
+   `CUDA_VISIBLE_DEVICES=1` masking made the yaml's `cuda:1` invalid (patched).
+   Stale ckpts quarantined to `runs/gpuq_mk2ab_oom1541_quarantine/` (local);
+   mk2 relaunched manually **fresh** 18:36 (ETA ~00:30), pre-run queue
+   launched 18:38 and gating on mk2 as designed.

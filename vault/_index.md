@@ -34,6 +34,8 @@ Navigation hub for the FoldTree2 vault (conventions: [[vault-conventions]]).
 - [[recent-work-threads]] — current work threads (updated daily).
 - [[training-infra]] — GPU/dataloader infrastructure lessons.
 - [[vault-as-working-memory]] — why/how this vault works.
+- [[aa-decoder-width-150]] — width 100→150 single-variable verdict
+  (mixed: total val loss −0.124 but AA branch worse).
 
 ## ref/
 
