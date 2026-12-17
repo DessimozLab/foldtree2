@@ -1203,6 +1203,11 @@ def main():
 	model = os.path.join(args.modeldir, args.modelname)
 	encoder = torch.load(model + '.pt', map_location=torch.device('cpu'),
 						weights_only=False)
+	# Pickle compat: encoders saved before 5e95539 (2026-12-16) predate the
+	# structure_only_quantizer attribute; torch.load does not re-run __init__,
+	# so restore the legacy default (False = AA channels reach the quantizer).
+	if not hasattr(encoder, 'structure_only_quantizer'):
+		encoder.structure_only_quantizer = False
 	device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
 	encoder = encoder.to(device)
 	encoder.device = device

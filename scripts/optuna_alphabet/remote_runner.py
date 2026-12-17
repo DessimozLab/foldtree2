@@ -189,6 +189,11 @@ def learned_alignment(cfg, bundle, size, cohort, dest, threads, maxiterate):
     from foldtree2.src.graphs.pdbgraphmk2 import PDB2PyG  # noqa: E402
     torch.set_num_threads(threads)
     model = torch.load(bundle['encoder'], map_location=cfg['device'], weights_only=False)
+    # Pickle compat: encoders saved before 5e95539 (2026-12-16) predate the
+    # structure_only_quantizer attribute; torch.load does not re-run __init__,
+    # so restore the legacy default (False = AA channels reach the quantizer).
+    if not hasattr(model, 'structure_only_quantizer'):
+        model.structure_only_quantizer = False
     model.eval()
     model.device = torch.device(cfg['device'])
     converter = PDB2PyG(aapropcsv=str(Path(cfg['foldtree2_repo']) / 'foldtree2/config/aaindex1.csv'))
