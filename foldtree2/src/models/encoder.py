@@ -167,6 +167,15 @@ class mk1_Encoder(torch.nn.Module):
 		# === Optional Features ===
 		fftin: bool = False,
 		structure_only_quantizer: bool = False,
+		# === VQ anti-collapse options (defaults preserve historical behavior) ===
+		vq_init: str = None,             # None => quantizer default 'uniform_k'; 'uniform_unit' | 'kmeans'
+		vq_reset_strategy: str = None,   # None => 'randn'; 'sample' | 'split'
+		vq_reset_periodic: bool = False,
+		vq_reset_interval: int = 500,
+		vq_anneal_steps: int = 0,
+		vq_anneal_tau_start: float = None,
+		vq_cosine: bool = False,
+		vq_rotation_renorm: bool = False,
 		**kwargs
 	):
 		super(mk1_Encoder, self).__init__()
@@ -328,6 +337,18 @@ class mk1_Encoder(torch.nn.Module):
 			vq_reg_kwargs['H2_weight'] = vq_h2weight
 		if vq_h2_tau is not None:
 			vq_reg_kwargs['H2_tau'] = vq_h2_tau
+		# --- anti-collapse options (None => quantizer defaults; bools/int match defaults) ---
+		if vq_init is not None:
+			vq_reg_kwargs['vq_init'] = vq_init
+		if vq_reset_strategy is not None:
+			vq_reg_kwargs['reset_strategy'] = vq_reset_strategy
+		vq_reg_kwargs['reset_periodic'] = vq_reset_periodic
+		vq_reg_kwargs['reset_interval'] = vq_reset_interval
+		vq_reg_kwargs['anneal_steps'] = vq_anneal_steps
+		if vq_anneal_tau_start is not None:
+			vq_reg_kwargs['anneal_tau_start'] = vq_anneal_tau_start
+		vq_reg_kwargs['cosine_vq'] = vq_cosine
+		vq_reg_kwargs['rotation_renorm'] = vq_rotation_renorm
 		if EMA:
 			self.vector_quantizer = VectorQuantizerEMA(
 				num_embeddings, out_channels, commitment_cost, 
@@ -342,6 +363,13 @@ class mk1_Encoder(torch.nn.Module):
 		else:
 			self.vector_quantizer = VectorQuantizer(num_embeddings, out_channels, commitment_cost)
 	
+	def vq_diagnostics(self, **kwargs):
+		"""Delegate cumulative code-usage diagnostics from the quantizer (observation only)."""
+		q = getattr(self, 'vector_quantizer', None)
+		if q is None or not hasattr(q, 'vq_usage_diagnostics'):
+			return None
+		return q.vq_usage_diagnostics(**kwargs)
+
 	def forward(self, data, edge_attr_dict=None, **kwargs):
 		x_dict, edge_index_dict, edge_attr_dict = data.x_dict, data.edge_index_dict, data.edge_attr_dict
 		x_dict['res'] = residue_features_for_encoder(data, self.in_channels)

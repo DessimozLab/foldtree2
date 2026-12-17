@@ -432,6 +432,28 @@ parser.add_argument('--vq-h2-weight', type=float, default=None,
 parser.add_argument('--vq-h2-tau', type=float, default=None,
 					help='Temperature for the H2 soft assignment; None = quantizer default 0.1')
 
+# VQ anti-collapse options (defaults preserve historical behavior)
+parser.add_argument('--vq-init', type=str, default='uniform_k',
+				 choices=['uniform_k', 'uniform_unit', 'kmeans'],
+				 help="Codebook init: 'uniform_k' = historical uniform(-1/K,1/K); 'uniform_unit' = uniform(-1,1) matched to Tanh head scale; 'kmeans' = data-driven k-means++ on first training batch")
+parser.add_argument('--vq-reset-strategy', type=str, default='randn',
+				 choices=['randn', 'sample', 'split'],
+				 help="Dead-code revival content (needs --reset-codes): 'randn' historical N(0,1); 'sample' batch rows; 'split' perturbed highest-usage code")
+parser.add_argument('--vq-reset-periodic', action='store_true',
+				 help='Revive dead codes every --vq-reset-interval steps instead of every step')
+parser.add_argument('--vq-reset-interval', type=int, default=500,
+				 help='Steps between periodic dead-code revivals (default 500)')
+parser.add_argument('--vq-anneal-steps', type=int, default=0,
+				 help='Anneal soft-assignment temperature down to kl_tau over this many steps (0 = off)')
+parser.add_argument('--vq-anneal-tau-start', type=float, default=None,
+				 help='Explicit anneal start temperature; None = median-distance estimate from first training batch')
+parser.add_argument('--vq-cosine', action='store_true',
+				 help='Cosine (normalized) VQ assignment; quantized vector rescaled by ||x||')
+parser.add_argument('--vq-rotation-renorm', action='store_true',
+				 help='Renormalize embeddings to unit norm after EMA update (use with --vq-cosine)')
+parser.add_argument('--reset-codes', action='store_true',
+				 help='Enable dead-code reset in the EMA quantizer (historical hardcode in this script: off)')
+
 # Loss weight arguments
 parser.add_argument('--edgeweight', type=float, default=0.1,
 					help='Weight for edge reconstruction loss (default: 0.1)')
@@ -782,6 +804,10 @@ print(f"  Gradient Clipping: {'Enabled' if args.clip_grad else 'Disabled'}")
 print(f"  Burn-in Period: {args.burn_in} epochs")
 print(f"  Random Seed: {args.seed}")
 print(f"  Exponential Moving Average: {'Enabled' if args.EMA else 'Disabled'}")
+print(f"  VQ init: {args.vq_init}")
+print(f"  VQ reset codes: {args.reset_codes} (strategy={args.vq_reset_strategy}, periodic={args.vq_reset_periodic}, interval={args.vq_reset_interval})")
+print(f"  VQ anneal steps: {args.vq_anneal_steps} (tau_start={args.vq_anneal_tau_start})")
+print(f"  VQ cosine: {args.vq_cosine} (rotation_renorm={args.vq_rotation_renorm})")
 print(f"  TensorBoard Directory: {args.tensorboard_dir}")
 print(f"  Run Name: {args.run_name if args.run_name else 'auto-generated'}")
 print(f"  Metrics Output: {args.metrics_output if args.metrics_output else 'disabled'}")
@@ -1045,7 +1071,7 @@ else:
 		EMA=args.EMA,
 		nheads=20,
 		dropout_p=0.1,
-		reset_codes=False,
+		reset_codes=args.reset_codes,
 		flavor='xsa_transformer',
 		residual=True,
 		fftin=False,
@@ -1061,6 +1087,14 @@ else:
 		vq_jsweight=args.vq_js_weight,
 		vq_h2weight=args.vq_h2_weight,
 		vq_h2_tau=args.vq_h2_tau,
+		vq_init=args.vq_init,
+		vq_reset_strategy=args.vq_reset_strategy,
+		vq_reset_periodic=args.vq_reset_periodic,
+		vq_reset_interval=args.vq_reset_interval,
+		vq_anneal_steps=args.vq_anneal_steps,
+		vq_anneal_tau_start=args.vq_anneal_tau_start,
+		vq_cosine=args.vq_cosine,
+		vq_rotation_renorm=args.vq_rotation_renorm,
 		structure_only_quantizer=args.structure_only_quantizer  # P2-4: structure-only VQ input
 		)
 
@@ -2452,6 +2486,40 @@ for epoch in range(args.epochs):
 	writer.add_scalar('Weights/VQ', vqweight, epoch)
 	writer.add_scalar('Weights/SS', ss_weight_epoch, epoch)
 	writer.add_scalar('Weights/Logit', logitweight, epoch)
+
+	# VQ usage diagnostics (observation-only; per-epoch JSON survives mid-run crashes)
+	try:
+		_vq_mod = encoder
+		if hasattr(_vq_mod, 'module'):
+			_vq_mod = _vq_mod.module
+		_vq_diag_fn = getattr(_vq_mod, 'vq_diagnostics', None)
+		if callable(_vq_diag_fn):
+			_vq_diag = _vq_diag_fn()
+			if _vq_diag:
+				for _vk in ('usage_entropy', 'usage_entropy_norm', 'effective_alphabet',
+							'top1_share', 'top5_share', 'rare_code_frac', 'zero_code_frac'):
+					_vv = _vq_diag.get(_vk)
+					if _vv is not None:
+						writer.add_scalar('VQ/' + _vk, float(_vv), epoch)
+				if _vq_diag.get('effective_alphabet') is not None:
+					print(f"[VQ diag epoch {epoch}] eff_alpha={_vq_diag['effective_alphabet']:.2f} "
+						  f"H_norm={_vq_diag['usage_entropy_norm']:.3f} rare={_vq_diag['rare_code_frac']:.3f} "
+						  f"top5={_vq_diag['top5_share']:.3f} step={_vq_diag.get('global_step')}")
+				import json as _json_diag
+				with open(os.path.join(tensorboard_log_dir, 'vq_diagnostics.json'), 'w') as _f_diag:
+					_json_diag.dump({'epoch': epoch, 'diagnostics': _vq_diag,
+									 'config': {'num_embeddings': args.num_embeddings,
+												'vq_init': args.vq_init, 'reset_codes': args.reset_codes,
+												'vq_reset_strategy': args.vq_reset_strategy,
+												'vq_reset_periodic': args.vq_reset_periodic,
+												'vq_reset_interval': args.vq_reset_interval,
+												'vq_anneal_steps': args.vq_anneal_steps,
+												'vq_anneal_tau_start': args.vq_anneal_tau_start,
+												'vq_cosine': args.vq_cosine,
+												'vq_rotation_renorm': args.vq_rotation_renorm}},
+								_f_diag, indent=2)
+	except Exception as _diag_err:
+		print(f"[VQ diag] failed (non-fatal): {_diag_err}")
 
 	# Early stopping check
 	if args.early_stopping and epoch >= args.early_stopping_warmup_epochs:

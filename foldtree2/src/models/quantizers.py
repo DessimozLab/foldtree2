@@ -254,7 +254,17 @@ class VectorQuantizerEMA(nn.Module):
 			prior_momentum=0.95, 
 			use_commitment_scheduling=False, 
 			commitment_warmup_steps=5000, 
-			commitment_schedule='cosine', commitment_start=0.1, commitment_end=None , **kwargs	):
+			commitment_schedule='cosine', commitment_start=0.1, commitment_end=None ,
+			# --- anti-collapse options (defaults preserve historical behavior) ---
+			vq_init='uniform_k',        # 'uniform_k' | 'uniform_unit' | 'kmeans'
+			reset_strategy='randn',     # 'randn' | 'sample' | 'split' (revival content)
+			reset_periodic=False,       # False => revive every step (historical)
+			reset_interval=500,
+			anneal_steps=0,             # 0 => off; >0 anneals soft-assignment tau -> kl_tau
+			anneal_tau_start=None,      # None => median-distance estimate from first batch
+			cosine_vq=False,            # cosine (normalized) assignment; quantized rescaled by ||x||
+			rotation_renorm=False,      # renormalize embeddings after EMA update (cosine mode)
+			**kwargs	):
 		super(VectorQuantizerEMA, self).__init__()
 		self.embedding_dim = embedding_dim
 		self.num_embeddings = num_embeddings
@@ -287,13 +297,35 @@ class VectorQuantizerEMA(nn.Module):
 		self.klweight = klweight
 		self.entropyweight = entropyweight
 		self.jsweight = jsweight
+		# --- anti-collapse options (stored; defaults reproduce historical behavior) ---
+		self.vq_init = vq_init
+		self.reset_strategy = reset_strategy
+		self.reset_periodic = reset_periodic
+		self.reset_interval = reset_interval
+		self.anneal_steps = anneal_steps
+		self.anneal_tau_start = anneal_tau_start
+		self.cosine_vq = cosine_vq
+		self.rotation_renorm = rotation_renorm
+		self._global_step = 0
+		self._lazy_init_done = False
+		self._tau_start_est = None
+		self._tau_eff_used = None
 		
 		self.H2_weight = H2_weight
 		self.H2_tau = H2_tau
 
 		# Embeddings
 		self.embeddings = nn.Embedding(num_embeddings, embedding_dim)
-		self.embeddings.weight.data.uniform_(-1 / self.num_embeddings, 1 / self.num_embeddings)
+		if vq_init == 'uniform_k':
+			self.embeddings.weight.data.uniform_(-1 / self.num_embeddings, 1 / self.num_embeddings)
+		elif vq_init == 'uniform_unit':
+			# match the Tanh-bounded encoder head scale (historical spread shrank as 1/K)
+			self.embeddings.weight.data.uniform_(-1.0, 1.0)
+		elif vq_init == 'kmeans':
+			# data-driven init deferred to first training forward (_init_codebook_from_data)
+			pass
+		else:
+			raise ValueError(f"unknown vq_init {vq_init!r}")
 
 		# EMA variables
 		self.register_buffer('ema_cluster_size', torch.zeros(num_embeddings))
@@ -350,10 +382,25 @@ class VectorQuantizerEMA(nn.Module):
 
 		flat_x = x.view(-1, self.embedding_dim)  # [N, D]
 
+		if self.training:
+			self._global_step += 1
+			if self.vq_init == 'kmeans' and not self._lazy_init_done:
+				self._init_codebook_from_data(flat_x)
+				self._lazy_init_done = True
+
 		# Distance and hard encoding (for actual quantization / EMA updates)
-		distances = (torch.sum(flat_x**2, dim=1, keepdim=True)
-					+ torch.sum(self.embeddings.weight**2, dim=1)
-					- 2 * torch.matmul(flat_x, self.embeddings.weight.t()))  # [N, K]
+		if self.cosine_vq:
+			# Cosine (normalized) assignment: scale-free; distance in [0, 2]
+			x_n = F.normalize(flat_x, dim=1)
+			e_n = F.normalize(self.embeddings.weight, dim=1)
+			distances = 1.0 - torch.matmul(x_n, e_n.t())  # [N, K]
+		else:
+			distances = (torch.sum(flat_x**2, dim=1, keepdim=True)
+						+ torch.sum(self.embeddings.weight**2, dim=1)
+						- 2 * torch.matmul(flat_x, self.embeddings.weight.t()))  # [N, K]
+		if self._tau_start_est is None and self.training:
+			# one-time distance-scale estimate for assignment annealing
+			self._tau_start_est = float(torch.median(distances).item())
 
 		encoding_indices = torch.argmin(distances, dim=1).unsqueeze(1)  # [N,1]
 		encodings = torch.zeros(
@@ -365,7 +412,13 @@ class VectorQuantizerEMA(nn.Module):
 		encodings.scatter_(1, encoding_indices, 1.0)  # [N,K] one-hot
 
 		# Quantization (hard)
-		quantized = torch.matmul(encodings, self.embeddings.weight).view_as(x)
+		if self.cosine_vq:
+			# unit-norm codeword rescaled by ||x||: keeps magnitude info for the decoder
+			x_norms = flat_x.norm(dim=1, keepdim=True)
+			quantized = (torch.matmul(encodings, F.normalize(self.embeddings.weight, dim=1))
+						 * x_norms).view_as(x)
+		else:
+			quantized = torch.matmul(encodings, self.embeddings.weight).view_as(x)
 
 		# VQ losses
 		e_latent_loss = F.mse_loss(quantized.detach(), x)
@@ -378,9 +431,17 @@ class VectorQuantizerEMA(nn.Module):
 		eps = 1e-8
 		# Temperature for soft assignments used ONLY for regularizers
 		tau_kl = getattr(self, "kl_tau", 1.0)
+		# Soft->hard assignment annealing (off by default): tau decays cosine-style from
+		# (anneal_tau_start, or first-batch median distance) down to tau_kl.
+		if self.anneal_steps > 0 and self.training:
+			tau_start = self.anneal_tau_start if self.anneal_tau_start is not None else (self._tau_start_est or tau_kl)
+			tau_eff = cosine_anneal(tau_start, tau_kl, self._global_step, self.anneal_steps)
+		else:
+			tau_eff = tau_kl
+		self._tau_eff_used = tau_eff
 
 		# Soft assignments: q_soft = softmax(-dist/tau)
-		q_soft = F.softmax(-distances / max(tau_kl, eps), dim=-1)  # [N,K]
+		q_soft = F.softmax(-distances / max(tau_eff, eps), dim=-1)  # [N,K]
 
 		# Compute a stable usage distribution p_soft
 		if batch is not None:
@@ -490,6 +551,9 @@ class VectorQuantizerEMA(nn.Module):
 				# Update embeddings
 				normalized_weights = self.ema_w / cluster_size.unsqueeze(1)
 				self.embeddings.weight.data.copy_(normalized_weights)
+				if self.cosine_vq and self.rotation_renorm:
+					# rotation-trick analogue: renormalize codewords after EMA update
+					self.embeddings.weight.data.copy_(F.normalize(self.embeddings.weight.data, dim=1))
 
 				# Update usage count
 				self.embedding_usage_count.add_(encodings_sum.long())
@@ -503,7 +567,10 @@ class VectorQuantizerEMA(nn.Module):
 				self.running_prior.div_(self.running_prior.sum() + eps)
 
 				if self.reset:
-					self.reset_unused_embeddings()
+					_do_reset = (not self.reset_periodic) or (self._global_step % self.reset_interval == 0)
+					if _do_reset:
+						self.reset_unused_embeddings(
+							flat_x=flat_x if self.reset_strategy in ('sample', 'split') else None)
 
 		# Straight-through estimator
 		quantized = x + (quantized - x).detach()
@@ -611,16 +678,99 @@ class VectorQuantizerEMA(nn.Module):
 		quantized = x + (quantized - x).detach()
 		return quantized, total_loss
 	'''
-	def reset_unused_embeddings(self):
+	def _init_codebook_from_data(self, flat_x):
+		"""VQ-VAE-2-style data-driven codebook init (k-means++ seeding + Lloyd iterations).
+
+		Called lazily on the first training forward when vq_init='kmeans'. Keeps
+		ema_w/ema_cluster_size consistent so the first EMA-normalized update
+		reproduces the initialized centers.
+		"""
+		with torch.no_grad():
+			n = flat_x.shape[0]
+			K = self.num_embeddings
+			if n < K:
+				# too few samples: duplicate with jitter rather than crash
+				idx = torch.randint(0, n, (K,), device=flat_x.device)
+				centers = flat_x[idx].clone()
+				centers = centers + torch.randn(centers.shape, device=centers.device) * 1e-3
+			else:
+				sub = flat_x if n <= 8192 else flat_x[torch.randperm(n, device=flat_x.device)[:8192]]
+				# k-means++ seeding
+				idx = [int(torch.randint(0, sub.shape[0], (1,)).item())]
+				d2 = ((sub - sub[idx[0]]) ** 2).sum(dim=1)
+				for _ in range(K - 1):
+					probs = d2 / (d2.sum() + 1e-12)
+					nxt = int(torch.multinomial(probs, 1).item())
+					idx.append(nxt)
+					d2 = torch.minimum(d2, ((sub - sub[nxt]) ** 2).sum(dim=1))
+				centers = sub[idx].clone()
+				# a few Lloyd iterations (empty clusters keep their center)
+				for _ in range(10):
+					assign = torch.cdist(sub, centers).argmin(dim=1)
+					counts = torch.bincount(assign, minlength=K).to(centers.dtype)
+					sums = torch.zeros(K, centers.shape[1], device=centers.device, dtype=centers.dtype)
+					sums.index_add_(0, assign, sub)
+					nonempty = counts > 0
+					new_centers = centers.clone()
+					new_centers[nonempty] = sums[nonempty] / counts[nonempty].unsqueeze(1)
+					centers = new_centers
+			c = max(1.0, float(n) / K)
+			self.embeddings.weight.data.copy_(centers)
+			self.ema_w.data.copy_(centers * c)
+			self.ema_cluster_size.data.fill_(c)
+
+	def vq_usage_diagnostics(self, rare_share=0.01, eps=1e-12):
+		"""Cumulative code-usage stats (observation only; never affects training).
+
+		effective_alphabet = perplexity of the usage distribution (exp(H)).
+		rare_code_frac: share of codes whose usage < rare_share x uniform share.
+		Note: embedding_usage_count is zeroed for revived codes under the reset
+		strategies, so counts reflect time-since-last-revival in that mode.
+		"""
+		K = self.num_embeddings
+		counts = self.embedding_usage_count.double()
+		total = float(counts.sum().item())
+		out = {'usage_entropy': None, 'usage_entropy_norm': None, 'effective_alphabet': None,
+			   'top1_share': None, 'top5_share': None, 'rare_code_frac': None,
+			   'zero_code_frac': None, 'total_assignments': total,
+			   'global_step': self._global_step}
+		if total <= 0:
+			return out
+		p = counts / total
+		H = float(-(p * (p + eps).log()).sum().item())
+		out['usage_entropy'] = H
+		out['usage_entropy_norm'] = H / math.log(K) if K > 1 else None
+		out['effective_alphabet'] = math.exp(H)
+		out['top1_share'] = float(p.max().item())
+		out['top5_share'] = float(p.topk(min(5, K)).values.sum().item())
+		out['rare_code_frac'] = float((p < rare_share / K).double().mean().item())
+		out['zero_code_frac'] = float((counts == 0).double().mean().item())
+		return out
+
+	def reset_unused_embeddings(self, flat_x=None):
 		"""
 		Resets the embeddings that have not been used for a certain number of iterations.
+
+		reset_strategy:
+			'randn'  - historical: N(0,1) re-init (scale-mismatched vs Tanh-bounded data)
+			'sample' - data-driven: replace with rows sampled from the current batch
+			'split'  - data-driven: re-init near the highest-usage code + noise
 		"""
 		unused_embeddings = self.embedding_usage_count < self.reset_threshold
 		num_resets = unused_embeddings.sum().item()
 		if num_resets > 0:
 			with torch.no_grad():
 				# MEMORY OPTIMIZATION: Use copy_() instead of direct assignment to avoid DDP issues
-				new_embeddings = torch.randn((num_resets, self.embedding_dim), device=self.embeddings.weight.device)
+				if self.reset_strategy == 'sample' and flat_x is not None:
+					sample_idx = torch.randint(0, flat_x.shape[0], (num_resets,), device=flat_x.device)
+					new_embeddings = flat_x[sample_idx].clone()
+				elif self.reset_strategy == 'split':
+					top_idx = int(self.embedding_usage_count.argmax().item())
+					base = self.embeddings.weight.data[top_idx].unsqueeze(0).expand(num_resets, -1)
+					noise_scale = float(self.embeddings.weight.data.std()) * 0.1 + 1e-6
+					new_embeddings = base + torch.randn(base.shape, device=base.device) * noise_scale
+				else:
+					new_embeddings = torch.randn((num_resets, self.embedding_dim), device=self.embeddings.weight.device)
 				self.embeddings.weight.data[unused_embeddings] = new_embeddings
 			# Reset usage counts for the reset embeddings (in-place operation)
 			self.embedding_usage_count[unused_embeddings] = 0
@@ -644,9 +794,15 @@ class VectorQuantizerEMA(nn.Module):
 		# Flatten input
 		flat_x = x.view(-1, self.embedding_dim)
 		# Compute distances between input and codebook embeddings
-		distances = (torch.sum(flat_x**2, dim=1, keepdim=True)
-					 + torch.sum(self.embeddings.weight**2, dim=1)
-					 - 2 * torch.matmul(flat_x, self.embeddings.weight.t()))
+		if self.cosine_vq:
+			# cosine assignment (inference must match training geometry)
+			x_n = F.normalize(flat_x, dim=1)
+			e_n = F.normalize(self.embeddings.weight, dim=1)
+			distances = 1.0 - torch.matmul(x_n, e_n.t())
+		else:
+			distances = (torch.sum(flat_x**2, dim=1, keepdim=True)
+						 + torch.sum(self.embeddings.weight**2, dim=1)
+						 - 2 * torch.matmul(flat_x, self.embeddings.weight.t()))
 		# Get the encoding that has the minimum distance
 		closest_indices = torch.argmin(distances, dim=1)
 		
