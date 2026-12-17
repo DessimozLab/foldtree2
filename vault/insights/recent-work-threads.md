@@ -1,0 +1,36 @@
+---
+type: insight
+verified: 2026-12-17
+confidence: high
+---
+
+# recent-work-threads
+
+Active FoldTree2 work threads, from `git log` (commits 2026-12-15 → 2026-12-17) and working-tree state. Layout: [[repo-layout]].
+
+## Threads (all 2026-12-16/17)
+
+1. **Optuna HPO search** — dominant thread. `scripts/optuna_alphabet/` (`optuna_controller.py`, `build_pre_run_specs.py`, `remote_runner.py`, `trial_pipeline.py`). Recent: alphabet-size knob search; eval protocol pinned (m100/+I, `henikoff_tau=0.6`, pre-run B4/B5a); submat-knob OAT screen; B6 seed sensitivity + B7 loss-weight OAT + C11 alphabet smoke; pre-run queue shell hardening.
+2. **Stratified CATH+OMA cohort** — `scripts/optuna_alphabet/build_stratified_cohort.py`: 200 families (100 CATH + 100 OMA HOG, divergence-quartiled) for family-sharded remote eval. Was untracked earlier on 2026-12-17 but committed mid-session as `a5ab0b3`.
+3. **mk2 data-schema / decoder experiments** — schema in mk2 h5, fork-safe mk2 reader + parity tests, D3 Tier-1/2 flag-gated chi/CB + bond channel recovery, half-set subset builder for converter A/B.
+4. **Legacy checkpoint compat** — `44a9fa2` fixes encoder pickle loading for checkpoints predating `5e95539`.
+5. **Throughput** — dataloader fixes (persistent workers, parallel val, pin_memory on `cuda:N`).
+
+Working tree at verification: modified `.gitignore`, untracked `scripts/vault-search` + `vault/` (vault tooling landing). Earlier SE(3)/geometry and ARPIP threads (`bd73b07`–`8876359`) look concluded into docs.
+
+## 2026-12-17 late-session update
+
+1. **B5b pruning landed** (`d631f5b`): OAT submat screen (6 arms × 25
+   families) + paired bootstrap vs the none anchor — `pair_row`, `bg_mode`,
+   `scaling_factor` pinned inert; `fident_thresh` + `weight_mode` kept.
+   Method + gotchas in [[tcs-noise-and-deltas]]; overview in
+   [[optuna-alphabet-search]].
+2. **Cohort decisions finalized**: copy the 200 v11 families from Curnagl;
+   full cohort per trial with 8-shard family eval + quartile/dataset
+   breakdown attrs. **Blocked by cluster admin lockout** ("temporarily
+   disabled due to Linux security concerns" SSH banner, 2026-12-17) —
+   watcher `runs/cluster_access_watch.sh` polls every 6 h and reports on
+   restore; user approved a dedicated SSH key for post-restore rsync.
+3. **Pre-run queue running** (`runs/pre_run_queue.sh`, gated behind A/B
+   trainings + screen evals): B6 seeds, B7 loss OAT, C11 smoke →
+   `queue_report.md` expected ~2026-12-18 afternoon.
