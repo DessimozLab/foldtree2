@@ -71,8 +71,21 @@ file built before that date with the legacy converter carries them.
    (seed 20261215) keeps a seeded 50% of `ft2_train_final.h5` (10,044 of
    20,089), writing only the `structs` group with datasets copied verbatim —
    hence identical legacy schema fingerprints but no empty top-level groups.
-   Consumer: Optuna screening trials (standing directive: half-set for
-   screening, full set for production).
+   Consumer: legacy baseline runs; as of 2026-12-18 the Optuna screening
+   trials moved to the mk2 half-set (entry 2b) per the A/B verdict in
+   `vault/insights/mk2-converter-ab.md`.
+
+2b. `/home/dmoi/projects/foldtree2/runs/mk2_ab/ft2_train_half_mk2.h5` —
+   19.5 GB, built 2026-12-17 12:04. **mk2 converter, derived**:
+   `scripts/build_mk2_half_subset.py` copies the mk2-schema
+   (`structs_training_mk2.h5`, 865 residue features, (n, 12) edge_attr,
+   `cbcoords`/`chi`/`q_true` node extras) rows for the exact 10,044
+   half-set accessions in half-set key order, so `held_out_split(val_seed=7,
+   0.1)` recomputes to the identical split as the legacy half-set (verified:
+   10,044 structs, key order equal, res/x width 865, contactPoints edge_attr
+   (468, 12)). Consumer: Optuna screening trials (optuna controller
+   `build_spec` + pre-run spec builder, migrated 2026-12-18); A/B evidence
+   in `runs/gpuq_mk2ab/training_metrics.json`.
 
 3. `/mnt/data2/datasets/structs_structalign_mk2.h5` — 95.0 GB, mtime
    2026-03-18 17:39. **mk2** converter (matches the monomer notebook's

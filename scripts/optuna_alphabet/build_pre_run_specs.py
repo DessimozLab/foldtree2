@@ -68,7 +68,10 @@ def spec(trial_id, **training_overrides):
     return {
         'trial_id': trial_id,
         'base_config': 'configs/production_alphabet.yaml',
-        'dataset': '/mnt/data2/datasets/ft2_train_half.h5',
+        # mk2 migration (user decision 2026-12-18): pre-run specs built from
+        # now on use the mk2 half-set; specs already generated under
+        # runs/optuna_alphabet/pre_run_checks/specs/ keep their legacy path.
+        'dataset': '/home/dmoi/projects/foldtree2/runs/mk2_ab/ft2_train_half_mk2.h5',
         'num_embeddings': training['num_embeddings'],
         'training': training,
         'submat': dict(FIXED_SUBMAT),

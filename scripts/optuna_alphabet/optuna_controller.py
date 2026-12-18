@@ -155,7 +155,12 @@ def build_spec(trial_id, spec_training, spec_submat, spec_eval):
     return {
         'trial_id': trial_id,
         'base_config': 'configs/production_alphabet.yaml',
-        'dataset': '/mnt/data2/datasets/ft2_train_half.h5',
+        # mk2 migration (user decision 2026-12-18, verdict in
+        # vault/insights/mk2-converter-ab.md / commit 8ed9500): screening
+        # trials train on the mk2-schema half-set (same 10,044 accessions and
+        # key order as the legacy half-set, so the val_seed=7 split is
+        # identical). Enqueued WAITING trials resolve this at start time.
+        'dataset': '/home/dmoi/projects/foldtree2/runs/mk2_ab/ft2_train_half_mk2.h5',
         'num_embeddings': spec_training['num_embeddings'],
         'training': spec_training,
         'submat': spec_submat,
