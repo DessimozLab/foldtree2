@@ -65,3 +65,10 @@ Working tree at verification: modified `.gitignore`, untracked `scripts/vault-se
    36.31/40 ≈ legacy 36.44). Details + migration implications:
    [[mk2-converter-ab]]. Pre-run queue passed all gates 23:08 and is in
    Phase A (seed0/seed1 trainings, 2-parallel).
+5. **Pre-run queue completed Dec 18 19:39** (exit 0, 7 rc=1 steps): B6
+   seed trainings OK but evals hit a bundle-path bug; B7 OAT base OOM'd
+   under 2-parallel contention (edge/logit/x variants landed: 0.638/0.989/
+   0.587); C11 K=50@12ep genuinely undertrained (12/50 codes observed,
+   strict-alphabet crash). Fixes: makesubmat `--allow-partial-alphabet`,
+   eval path fix, k50_40ep spec; recovery orchestrator launched 19:44.
+   Full forensics: [[pre-run-queue-results]].

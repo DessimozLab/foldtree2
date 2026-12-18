@@ -38,6 +38,8 @@ Navigation hub for the FoldTree2 vault (conventions: [[vault-conventions]]).
   (mixed: total val loss −0.124 but AA branch worse).
 - [[mk2-converter-ab]] — mk2 schema A/B: large win on identical
   structures/splits (best_val −1.24, aa_acc +3.1 pp); migration armed.
+- [[pre-run-queue-results]] — queue verdicts + 3 failure root causes +
+  recovery (lenient alphabet flag, k50_40ep, eval path fix).
 
 ## ref/
 
