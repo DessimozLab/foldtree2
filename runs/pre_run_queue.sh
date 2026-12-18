@@ -54,10 +54,11 @@ pipeline() { # $1=trial_id $2=root_subdir [pipeline args...]
   $PY -u "$PIPE" --spec "$CK/specs/$tid.json" --gpu 1 --root "$CK/$root" "$@" >> "$LOG/$tid.log" 2>&1
   log "pipeline $tid rc=$?"
 }
-eval_arm() { # $1=tag $2=methods $3=output_dir
+eval_arm() { # $1=tag $2=methods $3=output_dir $4=bundle_root_subdir (default: $1)
+  local root=${4:-$1}
   CUDA_VISIBLE_DEVICES=1 $PY -u "$RUNNER" --plan "$PLAN" \
     --output-dir "$3" --families "@$CK/families25.txt" --methods "$2" \
-    --bundle "$CK/$1/bundle" --trial-name "$1" --knobs "$KNOBS" \
+    --bundle "$CK/$root/$1/bundle" --trial-name "$1" --knobs "$KNOBS" \
     --aggregate --threads 1 >> "$LOG/eval_$1.log" 2>&1
   log "eval $1 methods=$2 rc=$?"
 }
@@ -72,10 +73,10 @@ pipeline seed2 seeds & P2=$!
 sleep 120
 
 # --- Phase B: seed evals (CPU-heavy; small GPU encode bursts) ---
-eval_arm seed0 "AA,seed0" "$CK/seed_eval"
-eval_arm seed1 "seed1" "$CK/seed_eval"
+eval_arm seed0 "AA,seed0" "$CK/seed_eval" seeds
+eval_arm seed1 "seed1" "$CK/seed_eval" seeds
 wait $P2 || log "seed2 pipeline exited nonzero (see $LOG/seed2.log)"
-eval_arm seed2 "seed2" "$CK/seed_eval"
+eval_arm seed2 "seed2" "$CK/seed_eval" seeds
 
 # --- Phase C: OAT phase 1 + alphabet smoke (max 2-parallel) ---
 log "phase C (OAT phase 1 + smoke50)"
@@ -94,7 +95,7 @@ log "phase C done"
 
 # --- Phase D: smoke50 eval + D1 codebook + aggregate report ---
 log "phase D (smoke50 eval + D1 + report)"
-eval_arm smoke50 "smoke50" "$CK/smoke_eval"
+eval_arm smoke50 "smoke50" "$CK/smoke_eval" smoke
 FAMS12=$(head -12 "$CK/families25.txt" | paste -sd,)
 for entry in \
   "base40:runs/optuna_alphabet/base_40ep/bundle" \
