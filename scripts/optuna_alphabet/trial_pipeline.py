@@ -77,6 +77,7 @@ DEFAULT_SUBMAT = {
     'scaling_factor': 1.0,
     'alignment_seed': 42,
     'rawcounts': False,
+    'allow_partial_alphabet': False,
 }
 SUBMAT_FLAG = {
     'fident_thresh': '--fident_thresh', 'fident_min': '--fident_min',
@@ -84,6 +85,7 @@ SUBMAT_FLAG = {
     'henikoff_tau': '--henikoff_tau', 'bg_mode': '--bg_mode',
     'pseudocount': '--pseudocount', 'scaling_factor': '--scaling_factor',
     'alignment_seed': '--alignment-seed', 'rawcounts': '--rawcounts',
+    'allow_partial_alphabet': '--allow-partial-alphabet',
 }
 POOL_DATASET = 'foldtree2/structalnfinal.h5'
 POOL_DATADIR = '/mnt/data2/datasets'

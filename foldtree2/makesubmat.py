@@ -141,6 +141,10 @@ makesubmat --modelname my_model --encode_alns
 						help='Output path for matrix evolution PNG (default: MODELNAME_evolution_analysis.png in modeldir)')
 	parser.add_argument('--metrics-json', type=str, default=None,
 						help='Output path for convergence/statistics JSON (default: MODELNAME_metrics.json in modeldir)')
+	parser.add_argument('--allow-partial-alphabet', action='store_true',
+						help='Tolerate codebook states that never appear in the encoded output '
+							'(warn + record coverage in the metrics JSON instead of raising). '
+							'States outside the codebook always raise.')
 	parser.add_argument('--save-history', action='store_true',
 						help='Store convergence history snapshots in the pair-counts pickle file')
 	
@@ -413,7 +417,7 @@ def encode_structures(encoder, modeldir, modelname, device, dataset):
 	print("Encoding complete. Encoded FASTA saved.")
 	return output_path
 
-def build_char_set(encoded_df, expected_size=None):
+def build_char_set(encoded_df, expected_size=None, allow_partial=False):
 	"""
 	Build the set of all structural tokens in the encoded sequences.
 	
@@ -438,9 +442,17 @@ def build_char_set(encoded_df, expected_size=None):
 		replacements = {'"': chr(248), '#': chr(247), '>': chr(249), '=': chr(250),
 			'<': chr(251), '-': chr(252), ' ': chr(253), '\r': chr(254), '\n': chr(255)}
 		expected = {replacements.get(chr(i + 1), chr(i + 1)) for i in range(expected_size)}
-		if set(char_set) != expected:
+		missing = expected - set(char_set)
+		extra = set(char_set) - expected
+		if extra:
 			raise ValueError(f'Encoded alphabet differs from the {expected_size}-state codebook: '
-				f'missing={sorted(expected - set(char_set))!r}, extra={sorted(set(char_set) - expected)!r}')
+				f'missing={sorted(missing)!r}, extra={sorted(extra)!r}')
+		if missing and not allow_partial:
+			raise ValueError(f'Encoded alphabet differs from the {expected_size}-state codebook: '
+				f'missing={sorted(missing)!r}, extra=[]')
+		if missing and allow_partial:
+			print(f'WARNING: partial alphabet coverage: {len(char_set)}/{expected_size} codes observed; '
+				f'proceeding under --allow-partial-alphabet (missing={sorted(missing)!r})')
 	
 	print(f"Character set: {char_set}")
 	print('ord', [ord(c) for c in char_set])
@@ -1256,7 +1268,7 @@ def main():
 		print(f"Encoded FASTA file {encoded_fasta} not found. Please run encoding first.")
 		sys.exit(1)
 	encoded_df = ft2.load_encoded_fasta(encoded_fasta, alphabet=None, replace=False)
-	char_set , char_position_map , raxml_charset, raxml_char_position_map = build_char_set(encoded_df, expected_size=encoder.num_embeddings)
+	char_set , char_position_map , raxml_charset, raxml_char_position_map = build_char_set(encoded_df, expected_size=encoder.num_embeddings, allow_partial=args.allow_partial_alphabet)
 	alnfiles = glob.glob(os.path.join(args.datadir, 'struct_align/*/allvall.csv'))
 	alnfiles.sort()
 	random.Random(args.alignment_seed).shuffle(alnfiles)
@@ -1392,6 +1404,11 @@ def main():
 	metrics_payload['counting_method'] = 'headerless_all_pair_occurrences_v2'
 	metrics_payload['alignment_seed'] = args.alignment_seed
 	metrics_payload['available_alignment_files'] = len(alnfiles)
+	metrics_payload['alphabet_coverage'] = {
+		'observed_codes': len(char_set),
+		'expected_codes': encoder.num_embeddings,
+		'allow_partial': bool(args.allow_partial_alphabet),
+	}
 	metrics_payload['compilation_params'] = {
 		'fident_min': args.fident_min,
 		'fident_thresh': args.fident_thresh,

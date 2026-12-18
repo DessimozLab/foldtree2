@@ -29,3 +29,17 @@ def test_matrix_alphabet_guard_rejects_spurious_and_missing_states():
     for bad in ['\x01\x02\n', '\x01']:
         with pytest.raises(ValueError, match='codebook'):
             build_char_set(pd.DataFrame({'seq': [bad]}), expected_size=2)
+
+
+def test_matrix_alphabet_guard_allow_partial():
+    # Lenient mode tolerates codebook states that never appear in the output ...
+    chars, pos_map, _, _ = build_char_set(
+        pd.DataFrame({'seq': ['\x01']}), expected_size=2, allow_partial=True)
+    assert chars == ['\x01']
+    assert pos_map == {'\x01': 0}
+    # ... but states outside the codebook always raise ...
+    with pytest.raises(ValueError, match='codebook'):
+        build_char_set(pd.DataFrame({'seq': ['\x01\x02\n']}), expected_size=2, allow_partial=True)
+    # ... and the strict default is unchanged.
+    with pytest.raises(ValueError, match='codebook'):
+        build_char_set(pd.DataFrame({'seq': ['\x01']}), expected_size=2)
