@@ -59,11 +59,49 @@ distribution *shape* is schema-invariant even though all loss metrics moved.
 ## Caveats + implications
 
 - Single seed; the pre-run queue's Phase A (B6 seed sensitivity, started
-  23:08) supplies the noise floor for this recipe. No downstream TCS/root_nr
-  eval of the mk2 checkpoints yet.
-- **Migration checklist now armed**: the optuna controller's `build_spec`
-  still points at legacy `ft2_train_half.h5`. If downstream eval confirms,
-  training data should migrate to the mk2 schema (user decision).
+  23:08) supplies the noise floor for this recipe. Downstream eval: see
+  the spot-eval section below (added 2026-12-18) — it did **not** confirm.
+- **Migration checklist**: user approved migrating the optuna `build_spec`
+  to mk2 on 2026-12-18 (commit `6f3743f`) *before* the spot eval returned;
+  the eval's negative result means the "if downstream eval confirms"
+  condition failed — keep-vs-revert decision reopened (see below).
+
+## Downstream spot eval (2026-12-18): loss gains did NOT propagate to TCS
+
+**Run**: `ft2-mk2-spot-eval` systemd unit, 2h49m, exit 0. Submat compiled
+for the mk2 arm against the mk2 pool (`structs_structalign_mk2.h5`; the
+865-dim encoder rejects the legacy pool — missing `contact_number` track —
+and the mk2 pool shares all 45,853 accessions with it). 25-family cohort,
+pinned knobs (m100/+I, 10 starts, seed 42), paired against the same AA
+baseline rows. Driver `runs/optuna_alphabet/mk2spot_orchestrator.sh`;
+results `runs/optuna_alphabet/mk2spot_eval/spot_comparison.json`.
+
+**Mean deltas vs AA (higher = better; the optuna objective maximizes
+exactly this quantity)**:
+
+| metric | mk2 arm | prod40-none ref | Δ |
+|---|---|---|---|
+| delta_score | −10.2 | −6.2 | −4.0 |
+| delta_root_score | −44.44 | −38.04 | −6.4 |
+| delta_root_score_nr | −28.44 | −20.04 | −8.4 |
+
+Reference recompute matches the hen_eval-recorded prod40-none values
+exactly. Per-family (mk2 vs prod40-none, same AA rows): score 9 win /
+15 loss / 1 tie; root 11/14/0; root_nr 10/14/1. Ranges overlap heavily
+(−38..12 vs −34..15).
+
+**Verdict**: the −1.24 val-loss / +3.1pp aa-acc gains do not show up
+downstream; the aggregate leans slightly negative on all three metrics.
+Not decisive on its own (single checkpoint per arm, no noise floor yet —
+B6 seed queue still running on legacy, 25 families), but clearly not the
+improvement the migration was predicated on.
+
+**Confounds**: the LEG A/B arm (`gpuq_p2_rarity`, 857-dim) cannot be re-run
+through the always-mk2 `remote_runner` (policy since Dec 16; the grid/hen
+evals predate it), so the comparison is via the shared AA baseline and the
+prod40 encoder stands in for legacy (≠ p2_rarity config). The mk2 arm's
+submat is compiled from its own tokenizations — part of the delta could be
+schema/submat distribution shift rather than encoder quality.
 
 **Artifacts**: `runs/gpuq_mk2ab/training_metrics.json`,
 `runs/gpuq_mk2ab/checkpoints/`, `runs/ab_logs/gpuq_mk2ab_rerun.log`.
