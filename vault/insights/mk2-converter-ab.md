@@ -105,5 +105,55 @@ schema/submat distribution shift rather than encoder quality.
 
 **Artifacts**: `runs/gpuq_mk2ab/training_metrics.json`,
 `runs/gpuq_mk2ab/checkpoints/`, `runs/ab_logs/gpuq_mk2ab_rerun.log`.
+
+## Balance-hypothesis diagnostics (2026-12-18, alignment level)
+
+Both A/B arms trained with identical loss weights (xweight/edgeweight/
+logitweight 0.1, vqweight 0.15), so the only balance difference is mk2's
+8 extra structure tracks. Length-independent alignment diagnostics
+(`/home/dmoi/.hermes/cache/scratch/mk2_align_diag.py` v2 — learned
+alignments are not rectangular across encoders):
+
+- Shape fine, signal worse: mean 720 vs 718 columns (mk2 vs prod40),
+  gap rate 0.274 vs 0.276, but PI-vs-AA-reference error **0.125 vs
+  0.097** (~30% worse), mk2 worse in **23 of 25 families**.
+- Per-family alignment-fidelity gap vs TCS gap: pearson −0.46,
+  spearman −0.25 — directionally consistent, noisy; the 23/25 aggregate
+  is the stronger evidence.
+- Mechanistic read: tracks help per-sequence AA reconstruction (better
+  training aa_acc) but shift token grouping toward structure-driven
+  similarity — alignments keep their shape while carrying less true
+  homology signal, which is what TCS punishes.
+
+## Masked-track probe (2026-12-18): inference-time zeroing did NOT recover
+
+**Run**: `ft2-mk2-mask-probe` systemd unit, exit 0 (~1h07m CPU). Zeroed
+the 8 extra mk2 track stores at encoder input; everything else identical
+to the MK2SPOT arm (same bundle/submat, knobs, 25-family cohort,
+scorer). Driver `runs/optuna_alphabet/mk2mask_probe.py`; results
+`runs/optuna_alphabet/mk2mask_eval/` (scores.csv complete, 25/25
+defined; the probe's built-in delta aggregation printed nulls because
+baseline rows live in other directories — deltas recomputed from disk
+with `grid_starting_points`, scratch `mk2mask_delta.py`).
+
+**Mean deltas vs AA** (higher = better):
+
+| arm | delta_score | delta_root | delta_root_nr |
+|---|---|---|---|
+| mk2 masked tracks | −11.56 | −48.64 | −31.92 |
+| mk2 unmasked (spot eval) | −10.2 | −44.44 | −28.44 |
+| prod40-none ref | −6.2 | −38.04 | −20.04 |
+
+Per-family masked−unmasked score: 6 win / 15 loss / 4 tie (mean −1.36);
+masked−prod40: 8 win / 15 loss / 2 tie.
+
+**Verdict**: masking made things slightly *worse* — consistent with the
+pre-registered caveat that zeroing tracks the encoder was trained to use
+is an out-of-distribution input perturbation, not a neutral ablation.
+The probe therefore neither confirms nor refutes the tracks hypothesis;
+the discriminating test is a **retrain** ablation (tracks zeroed at graph
+build, ~6 h GPU) or weight rebalancing. The schema penalty persists at
+inference (masked still −5.4 below prod40).
+
 Context: [[recent-work-threads]], [[tcs-noise-and-deltas]],
 [[experiment-artifacts]].
