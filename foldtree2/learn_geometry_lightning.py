@@ -40,11 +40,13 @@ from foldtree2.src.losses.fape import (
     coarse_backbone_atoms_from_ca_frames,
     coarse_backbone_fape_loss,
     coarse_ca_loss,
+    distogram_loss,
     equivariant_ca_frame_rotmat,
     integrate_local_ca_steps,
     quaternion_to_rotation_matrix,
     reconstruct_positions,
     rotation_matrix_to_quaternion,
+    sample_random_pairs_by_batch,
     select_valid_frame_rows,
     shift_prev_valid,
 )
@@ -143,6 +145,47 @@ def get_true_geometry(data):
     true_coords = node_x(data, "coords")
     batch_idx = data["res"].batch if ("res" in data.node_types and hasattr(data["res"], "batch")) else None
     return true_R, true_t, true_q, true_angles, true_coords, batch_idx
+
+
+def _dihedral_rad_torch(p0: torch.Tensor, p1: torch.Tensor, p2: torch.Tensor, p3: torch.Tensor) -> torch.Tensor:
+    """Vectorized mirror of `pdbgraphmk2._dihedral_rad` for [B, 3] point stacks."""
+    b0 = p1 - p0
+    b1 = p2 - p1
+    b2 = p3 - p2
+    b1_norm = b1.norm(dim=-1, keepdim=True)
+    b1u = b1 / b1_norm.clamp_min(1e-8)
+    v = b0 - (b0 * b1u).sum(-1, keepdim=True) * b1u
+    w = b2 - (b2 * b1u).sum(-1, keepdim=True) * b1u
+    x = (v * w).sum(-1)
+    y = torch.cross(b1u, v, dim=-1).mul(w).sum(-1)
+    return torch.atan2(y, x)
+
+
+def ca_torsion_targets(coords: torch.Tensor, batch_idx: Optional[torch.Tensor] = None) -> torch.Tensor:
+    """Per-residue CA pseudo-torsion angles in radians, matching the
+    'torsion_bin' track convention in `foldtree2/src/graphs/pdbgraphmk2.py`:
+    residue j of a chain gets the dihedral of CAs (j-1, j, j+1, j+2); chain
+    ends duplicate the nearest defined value; chains shorter than 4 residues
+    get zeros."""
+    coords = coords.float()
+    out = torch.zeros(coords.shape[0], dtype=coords.dtype, device=coords.device)
+    if coords.shape[0] == 0:
+        return out
+    if batch_idx is None:
+        groups = [torch.arange(coords.shape[0], device=coords.device)]
+    else:
+        groups = [(batch_idx == b).nonzero(as_tuple=True)[0] for b in torch.unique(batch_idx, sorted=True)]
+    for idx in groups:
+        length = int(idx.numel())
+        if length < 4:
+            continue
+        c = coords[idx]
+        dihedrals = _dihedral_rad_torch(c[:-3], c[1:-2], c[2:-1], c[3:])
+        out[idx[1:length - 2]] = dihedrals
+        out[idx[0]] = dihedrals[0]
+        out[idx[length - 2]] = dihedrals[-1]
+        out[idx[length - 1]] = dihedrals[-1]
+    return out
 
 
 def previous_local_rotation_targets(
@@ -488,6 +531,28 @@ class GeometryFocusedModule(pl.LightningModule):
         fape_pair_sample_size: int = 0,
         use_plddt_mask: bool = False,
         plddt_threshold: float = 0.3,
+        use_distogram_loss: bool = False,
+        distogram_weight: float = 0.1,
+        distogram_bins: int = 16,
+        distogram_min_bin: float = 2.0,
+        distogram_max_bin: float = 21.0,
+        distogram_pairs_per_graph: int = 2048,
+        distogram_min_seq_sep: int = 1,
+        distogram_label_smoothing: float = 0.0,
+        use_burial_loss: bool = False,
+        burial_weight: float = 0.1,
+        burial_bins: int = 3,
+        burial_label_smoothing: float = 0.0,
+        use_torsion_bin_loss: bool = False,
+        torsion_bin_weight: float = 0.1,
+        torsion_bins: int = 12,
+        torsion_bin_label_smoothing: float = 0.0,
+        use_torsion_angle_loss: bool = False,
+        torsion_angle_weight: float = 0.1,
+        use_aa_loss: bool = False,
+        aa_weight: float = 0.1,
+        aa_num_classes: int = 20,
+        aa_label_smoothing: float = 0.0,
     ):
         super().__init__()
         self.encoder = encoder
@@ -571,6 +636,36 @@ class GeometryFocusedModule(pl.LightningModule):
         self.fape_pair_sample_size = max(0, int(fape_pair_sample_size))
         self.use_plddt_mask = bool(use_plddt_mask)
         self.plddt_threshold = float(plddt_threshold)
+        # Distogram supervision on the transformer geometry output. Decoupled
+        # from the contact head (which lives in the CNN geometry decoders);
+        # the loss consumes the dedicated edge-logits head of
+        # Transformer_Geometry_Decoder and is off by default.
+        self.use_distogram_loss = bool(use_distogram_loss)
+        self.distogram_weight = float(distogram_weight)
+        self.distogram_bins = max(2, int(distogram_bins))
+        self.distogram_min_bin = float(distogram_min_bin)
+        self.distogram_max_bin = float(distogram_max_bin)
+        self.distogram_pairs_per_graph = max(0, int(distogram_pairs_per_graph))
+        self.distogram_min_seq_sep = max(1, int(distogram_min_seq_sep))
+        self.distogram_label_smoothing = float(distogram_label_smoothing)
+        # Burial / torsion supervision on the transformer geometry output.
+        # Targets come from the dataset tracks 'burial_bin' / 'torsion_bin'
+        # (pdbgraphmk2) and, for the torsion-angle regression, from the CA
+        # pseudo-dihedrals of data['coords'].x. All off by default.
+        self.use_burial_loss = bool(use_burial_loss)
+        self.burial_weight = float(burial_weight)
+        self.burial_bins = max(2, int(burial_bins))
+        self.burial_label_smoothing = float(burial_label_smoothing)
+        self.use_torsion_bin_loss = bool(use_torsion_bin_loss)
+        self.torsion_bin_weight = float(torsion_bin_weight)
+        self.torsion_bins = max(2, int(torsion_bins))
+        self.torsion_bin_label_smoothing = float(torsion_bin_label_smoothing)
+        self.use_torsion_angle_loss = bool(use_torsion_angle_loss)
+        self.torsion_angle_weight = float(torsion_angle_weight)
+        self.use_aa_loss = bool(use_aa_loss)
+        self.aa_weight = float(aa_weight)
+        self.aa_num_classes = max(2, int(aa_num_classes))
+        self.aa_label_smoothing = float(aa_label_smoothing)
 
         for p in self.encoder.parameters():
             p.requires_grad = False
@@ -596,6 +691,11 @@ class GeometryFocusedModule(pl.LightningModule):
             "se3_angles",
             "se3_atom_refine",
             "se3_atom_fape",
+            "distogram",
+            "burial",
+            "torsion_bin",
+            "torsion_angle",
+            "aa",
         ]
         if self.use_uncertainty_weighting:
             self.kendall_log_vars = torch.nn.ParameterDict(
@@ -992,22 +1092,37 @@ class GeometryFocusedModule(pl.LightningModule):
         plddt_mask = self._get_plddt_mask(data_batch)
         true_R, true_t, true_q, true_angles, true_coords, batch_idx = get_true_geometry(data_batch)
 
-        pred_rt = out_local["rt_pred"]
-        pred_q = pred_rt[..., :4]
-        pred_t = pred_rt[..., 4:]
-        pred_ca_steps = out_local.get("ca_step_pred", pred_t)
-        pred_R = quaternion_to_rotation_matrix(pred_q)
-        pred_q_for_fape = pred_q
-        pred_R_for_fape = pred_R
-        if self.rotation_target_frame == "local":
-            pred_R_for_fape = compose_previous_local_rotations(pred_R, batch_idx=batch_idx)
-            pred_q_for_fape = rotation_matrix_to_quaternion(pred_R_for_fape)
-        pred_ca_trace = integrate_local_ca_steps(
-            pred_ca_steps,
-            pred_R_for_fape,
-            batch_idx=batch_idx,
-            frame_offset="prev",
-        )
+        # Frame outputs are optional (--output-rt / --output-ca-steps). When the
+        # decoder was built without them, downstream frame-dependent losses must
+        # be skipped (or raise a clear error) instead of indexing None.
+        pred_rt = out_local.get("rt_pred")
+        has_frame_outputs = pred_rt is not None
+        if has_frame_outputs:
+            pred_q = pred_rt[..., :4]
+            pred_t = pred_rt[..., 4:]
+        else:
+            pred_q = pred_t = None
+        pred_ca_steps = out_local.get("ca_step_pred")
+        if pred_ca_steps is None:
+            pred_ca_steps = pred_t
+        pred_R = None
+        pred_q_for_fape = None
+        pred_R_for_fape = None
+        pred_ca_trace = None
+        if has_frame_outputs:
+            pred_R = quaternion_to_rotation_matrix(pred_q)
+            pred_q_for_fape = pred_q
+            pred_R_for_fape = pred_R
+            if self.rotation_target_frame == "local":
+                pred_R_for_fape = compose_previous_local_rotations(pred_R, batch_idx=batch_idx)
+                pred_q_for_fape = rotation_matrix_to_quaternion(pred_R_for_fape)
+        if pred_ca_steps is not None and pred_R_for_fape is not None:
+            pred_ca_trace = integrate_local_ca_steps(
+                pred_ca_steps,
+                pred_R_for_fape,
+                batch_idx=batch_idx,
+                frame_offset="prev",
+            )
 
         raw_terms: Dict[str, torch.Tensor] = {}
         # Set only by CA-only pseudo-frame fallbacks (e.g. decoders without an RT
@@ -1015,7 +1130,7 @@ class GeometryFocusedModule(pl.LightningModule):
         # determined from CA geometry alone (see `equivariant_ca_frame_rotmat`).
         twist_undefined = out_local.get("twist_undefined")
 
-        if true_q is not None and true_t is not None and (self.use_frame_fape_loss or self.use_quat_geodesic_loss):
+        if has_frame_outputs and true_q is not None and true_t is not None and (self.use_frame_fape_loss or self.use_quat_geodesic_loss):
             # Predicted frames are CA-only pseudo-frames (no RT head) exactly when
             # `twist_undefined` is set; the true frame must then also be CA-only,
             # not the dataset's N-CA-C `true_R`/`true_q`, or the twist-convention
@@ -1075,15 +1190,17 @@ class GeometryFocusedModule(pl.LightningModule):
                 elif geodesic_mask.any():
                     raw_terms["quat_geodesic"] = quaternion_geodesic_loss(pred_q[geodesic_mask], true_q_src[geodesic_mask])
 
-        pred_coords_local = reconstruct_positions(
-            pred_R,
-            pred_t,
-            batch_idx=batch_idx,
-            translation_frame="global",
-            include_origin=False,
-        )
-        data_batch["coord_pred"].x = pred_coords_local
-        data_batch["coords_pred"].x = pred_coords_local
+        pred_coords_local = None
+        if has_frame_outputs:
+            pred_coords_local = reconstruct_positions(
+                pred_R,
+                pred_t,
+                batch_idx=batch_idx,
+                translation_frame="global",
+                include_origin=False,
+            )
+            data_batch["coord_pred"].x = pred_coords_local
+            data_batch["coords_pred"].x = pred_coords_local
 
         if self.use_decoder_angle_loss and out_local.get("angles") is not None and true_angles is not None:
             angle_mask = torch.isfinite(out_local["angles"]) & torch.isfinite(true_angles)
@@ -1091,6 +1208,183 @@ class GeometryFocusedModule(pl.LightningModule):
                 angle_mask = angle_mask & plddt_mask.unsqueeze(-1)
             if angle_mask.any():
                 raw_terms["angles"] = periodic_angle_smooth_l1(out_local["angles"][angle_mask], true_angles[angle_mask])
+
+        # Distogram supervision on the transformer geometry output (decoupled
+        # from the contact head). Random residue pairs are binned from the true
+        # coordinates; the dedicated edge-logits head scores them directly.
+        if self.use_distogram_loss:
+            if true_coords is None:
+                raise RuntimeError("Distogram loss requires data['coords'].x")
+            pair_logits_fn = getattr(self.transformer_geom_decoder, "pair_edge_logits", None)
+            geom_z = out_local.get("z")
+            decoder_head = getattr(self.transformer_geom_decoder, "head", None)
+            has_distogram_head = decoder_head is not None and "edge_logits_mlp" in decoder_head
+            if geom_z is None or pair_logits_fn is None or not has_distogram_head:
+                raise RuntimeError(
+                    "Distogram loss needs the transformer geometry decoder's edge-logits head; "
+                    "build Transformer_Geometry_Decoder with output_edge_logits=True "
+                    "(--use-distogram-loss does this automatically in this trainer)."
+                )
+            decoder_bins = getattr(self.transformer_geom_decoder, "distogram_bins", None)
+            if decoder_bins is not None and int(decoder_bins) != self.distogram_bins:
+                raise RuntimeError(
+                    f"Distogram bin mismatch: decoder head has {decoder_bins} bins but "
+                    f"--distogram-bins={self.distogram_bins}."
+                )
+            disto_pairs = sample_random_pairs_by_batch(
+                batch=batch_idx,
+                n_nodes=int(geom_z.shape[0]),
+                pairs_per_graph=self.distogram_pairs_per_graph,
+                min_seq_sep=self.distogram_min_seq_sep,
+                device=geom_z.device,
+            )
+            if plddt_mask is not None and disto_pairs.shape[1] > 0:
+                # A pairwise distance spans two residues; both must be confident.
+                pair_ok = plddt_mask[disto_pairs[0]] & plddt_mask[disto_pairs[1]]
+                if pair_ok.any():
+                    disto_pairs = disto_pairs[:, pair_ok]
+            if disto_pairs.shape[1] > 0:
+                disto_logits = pair_logits_fn(geom_z, disto_pairs)
+                if disto_logits.shape[-1] != self.distogram_bins:
+                    raise RuntimeError(
+                        "Distogram bin mismatch: the decoder's edge-logits head emits "
+                        f"{disto_logits.shape[-1]} bins but --distogram-bins={self.distogram_bins}. "
+                        "Build the decoder with the same distogram_bins as the loss."
+                    )
+                raw_terms["distogram"] = self.distogram_weight * distogram_loss(
+                    disto_logits,
+                    true_coords,
+                    disto_pairs,
+                    min_bin=self.distogram_min_bin,
+                    max_bin=self.distogram_max_bin,
+                    no_bins=self.distogram_bins,
+                    label_smoothing=self.distogram_label_smoothing,
+                ).mean()
+
+        # Burial classification on the transformer geometry output. Target:
+        # the 'burial_bin' track from pdbgraphmk2 (neighbor-count classes).
+        if self.use_burial_loss:
+            burial_logits = out_local.get("burial_logits")
+            burial_target = node_x(data_batch, "burial_bin")
+            if burial_logits is None:
+                raise RuntimeError(
+                    "Burial loss needs the transformer geometry decoder's burial head; "
+                    "build Transformer_Geometry_Decoder with output_burial=True."
+                )
+            if burial_target is None:
+                raise RuntimeError("Burial loss requires data['burial_bin'].x")
+            burial_target = burial_target.reshape(-1).long()
+            decoder_burial_bins = getattr(self.transformer_geom_decoder, "burial_bins", None)
+            if decoder_burial_bins is not None and int(decoder_burial_bins) != self.burial_bins:
+                raise RuntimeError(
+                    f"Burial bin mismatch: decoder head has {decoder_burial_bins} bins but "
+                    f"--burial-bins={self.burial_bins}."
+                )
+            if int(burial_target.max()) >= self.burial_bins:
+                raise RuntimeError(
+                    f"Burial targets reach class {int(burial_target.max())} but --burial-bins={self.burial_bins}."
+                )
+            burial_mask = torch.isfinite(burial_logits).all(dim=-1)
+            if plddt_mask is not None:
+                burial_mask = burial_mask & plddt_mask
+            if burial_mask.any():
+                raw_terms["burial"] = self.burial_weight * F.cross_entropy(
+                    burial_logits[burial_mask],
+                    burial_target[burial_mask],
+                    label_smoothing=self.burial_label_smoothing,
+                )
+
+        # Torsion-bin classification on the transformer geometry output.
+        # Target: the 'torsion_bin' track from pdbgraphmk2 (CA pseudo-dihedral
+        # digitized into equal-width bins of the wrapped angle).
+        if self.use_torsion_bin_loss:
+            torsion_bin_logits = out_local.get("torsion_bin_logits")
+            torsion_bin_target = node_x(data_batch, "torsion_bin")
+            if torsion_bin_logits is None:
+                raise RuntimeError(
+                    "Torsion-bin loss needs the transformer geometry decoder's torsion-bin head; "
+                    "build Transformer_Geometry_Decoder with output_torsion_bins=True."
+                )
+            if torsion_bin_target is None:
+                raise RuntimeError("Torsion-bin loss requires data['torsion_bin'].x")
+            torsion_bin_target = torsion_bin_target.reshape(-1).long()
+            decoder_torsion_bins = getattr(self.transformer_geom_decoder, "torsion_bins", None)
+            if decoder_torsion_bins is not None and int(decoder_torsion_bins) != self.torsion_bins:
+                raise RuntimeError(
+                    f"Torsion-bin mismatch: decoder head has {decoder_torsion_bins} bins but "
+                    f"--torsion-bins={self.torsion_bins}."
+                )
+            if int(torsion_bin_target.max()) >= self.torsion_bins:
+                raise RuntimeError(
+                    f"Torsion-bin targets reach class {int(torsion_bin_target.max())} but "
+                    f"--torsion-bins={self.torsion_bins}."
+                )
+            torsion_bin_mask = torch.isfinite(torsion_bin_logits).all(dim=-1)
+            if plddt_mask is not None:
+                torsion_bin_mask = torsion_bin_mask & plddt_mask
+            if torsion_bin_mask.any():
+                raw_terms["torsion_bin"] = self.torsion_bin_weight * F.cross_entropy(
+                    torsion_bin_logits[torsion_bin_mask],
+                    torsion_bin_target[torsion_bin_mask],
+                    label_smoothing=self.torsion_bin_label_smoothing,
+                )
+
+        # CA torsion-angle regression on the transformer geometry output. The
+        # target is the CA pseudo-dihedral (j-1, j, j+1, j+2) computed from the
+        # true coordinates, matching the 'torsion_bin' convention.
+        if self.use_torsion_angle_loss:
+            torsion_pred = out_local.get("torsion_angle_pred")
+            if torsion_pred is None:
+                raise RuntimeError(
+                    "Torsion-angle loss needs the transformer geometry decoder's torsion-angle head; "
+                    "build Transformer_Geometry_Decoder with output_torsion_angle=True."
+                )
+            if true_coords is None:
+                raise RuntimeError("Torsion-angle loss requires data['coords'].x")
+            torsion_target = ca_torsion_targets(true_coords, batch_idx)
+            torsion_mask = torch.isfinite(torsion_pred) & torch.isfinite(torsion_target)
+            if plddt_mask is not None:
+                torsion_mask = torsion_mask & plddt_mask
+            if torsion_mask.any():
+                raw_terms["torsion_angle"] = self.torsion_angle_weight * periodic_angle_smooth_l1(
+                    torsion_pred[torsion_mask], torsion_target[torsion_mask]
+                )
+
+        # Amino-acid identity reconstruction on the transformer geometry output
+        # (CNN AA head, 'aa' logits [N, aa_num_classes]). The same logits feed
+        # the SE3 AA-identity conditioning path via _get_aa_identity_ids.
+        if self.use_aa_loss:
+            aa_logits = out_local.get("aa")
+            if aa_logits is None:
+                raise RuntimeError(
+                    "AA loss needs the transformer geometry decoder's CNN AA head; "
+                    "build Transformer_Geometry_Decoder with output_aa=True."
+                )
+            aa_target = node_x(data_batch, "AA")
+            if aa_target is None:
+                raise RuntimeError("AA loss requires data['AA'].x")
+            aa_target = aa_target.reshape(aa_logits.shape[0], -1)
+            decoder_aa_classes = getattr(self.transformer_geom_decoder, "aa_num_classes", None)
+            if decoder_aa_classes is not None and int(decoder_aa_classes) != self.aa_num_classes:
+                raise RuntimeError(
+                    f"AA class mismatch: decoder head has {decoder_aa_classes} classes but "
+                    f"--aa-num-classes={self.aa_num_classes}."
+                )
+            if aa_target.shape[-1] != self.aa_num_classes:
+                raise RuntimeError(
+                    f"AA class mismatch: data['AA'].x has {aa_target.shape[-1]} columns but "
+                    f"--aa-num-classes={self.aa_num_classes}."
+                )
+            aa_ids = aa_target.argmax(dim=-1)
+            aa_mask = torch.isfinite(aa_logits).all(dim=-1)
+            if plddt_mask is not None:
+                aa_mask = aa_mask & plddt_mask
+            if aa_mask.any():
+                raw_terms["aa"] = self.aa_weight * F.cross_entropy(
+                    aa_logits[aa_mask],
+                    aa_ids[aa_mask],
+                    label_smoothing=self.aa_label_smoothing,
+                )
 
         coarse_atom_names = ("ca", "c", "cb", "n")
         ca_idx, c_idx, cb_idx, n_idx = range(len(coarse_atom_names))
@@ -1101,6 +1395,11 @@ class GeometryFocusedModule(pl.LightningModule):
 
         needs_coarse_backbone_atoms = self.use_coarse_backbone_loss or self.use_se3_atom_refine
         if needs_coarse_backbone_atoms:
+            if pred_ca_trace is None or pred_R_for_fape is None:
+                raise RuntimeError(
+                    "Coarse-backbone/SE3-atom-refine losses need quaternion+translation outputs; "
+                    "re-run with --output-rt (and --output-ca-steps or --output-rt for CA steps)."
+                )
             if true_coords is None or true_R is None:
                 raise RuntimeError("Coarse backbone loss requires data['coords'].x and data['R_true'].x")
             pred_coarse_atoms = coarse_backbone_atoms_from_ca_frames(
@@ -1219,6 +1518,11 @@ class GeometryFocusedModule(pl.LightningModule):
         if self.use_coarse_ca_loss and not self.train_se3_only:
             if true_coords is None:
                 raise RuntimeError("Coarse CA loss requires data['coords'].x")
+            if pred_ca_steps is None:
+                raise RuntimeError(
+                    "Coarse CA loss requires CA step outputs; re-run with --output-ca-steps "
+                    "(or --output-rt, whose translations act as CA steps)."
+                )
             frames = None
             pred_ca_for_loss = pred_coords_local
             if self.coarse_ca_step_frame == "prev":
@@ -1298,6 +1602,12 @@ class GeometryFocusedModule(pl.LightningModule):
                     se3_seed_coords = pred_ca_trace
                 else:
                     se3_seed_coords = pred_coords_local
+                if se3_seed_coords is None:
+                    raise RuntimeError(
+                        f"SE3 input source '{self.se3_input_source}' requires quaternion/translation "
+                        "outputs from the geometry decoder; re-run with --output-rt or use "
+                        "--se3-input-source geometry_dot_contacts."
+                    )
                 if self.train_se3_only and self.se3_input_source != "geometry_dot_contacts":
                     se3_seed_coords = se3_seed_coords.detach()
                 if self.se3_max_nodes > 0 and se3_seed_coords.shape[0] > self.se3_max_nodes:
@@ -2025,6 +2335,135 @@ def parse_args():
         default=True,
         help="Train on direct angle-head reconstruction loss",
     )
+    # --- Transformer geometry output switches (head construction) ---
+    parser.add_argument(
+        "--output-rt",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Build quaternion/translation (frame) heads on the transformer geometry decoder",
+    )
+    parser.add_argument(
+        "--output-ca-steps",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Build CA-step heads on the transformer geometry decoder",
+    )
+    parser.add_argument(
+        "--output-ss",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Build secondary-structure heads on the transformer geometry decoder",
+    )
+    parser.add_argument(
+        "--output-angles",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Build angle heads on the transformer geometry decoder",
+    )
+    # --- Distogram (pairwise distance-bin) supervision on the transformer output ---
+    parser.add_argument(
+        "--use-distogram-loss",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Train a distogram CE loss from the transformer geometry output's edge-logits head "
+        "(builds the head; decoupled from the contact head)",
+    )
+    parser.add_argument("--distogram-weight", type=float, default=0.1, help="Loss weight for the distogram term")
+    parser.add_argument("--distogram-bins", type=int, default=16, help="Number of distance bins for the distogram head")
+    parser.add_argument("--distogram-min-bin", type=float, default=2.0, help="Lower edge of the distogram bin range (Angstrom)")
+    parser.add_argument("--distogram-max-bin", type=float, default=21.0, help="Upper edge of the distogram bin range (Angstrom)")
+    parser.add_argument(
+        "--distogram-pairs-per-graph",
+        type=int,
+        default=2048,
+        help="Random residue pairs sampled per chain for distogram supervision",
+    )
+    parser.add_argument(
+        "--distogram-min-seq-sep",
+        type=int,
+        default=1,
+        help="Minimum sequence separation for sampled distogram pairs",
+    )
+    parser.add_argument(
+        "--distogram-label-smoothing",
+        type=float,
+        default=0.0,
+        help="Label smoothing for the distogram cross-entropy",
+    )
+    # --- Burial / torsion outputs and losses on the transformer geometry head ---
+    parser.add_argument(
+        "--output-burial",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Build the burial-classification head on the transformer geometry decoder",
+    )
+    parser.add_argument("--burial-bins", type=int, default=3, help="Number of burial classes (dataset track has 3)")
+    parser.add_argument("--burial-weight", type=float, default=0.1, help="Loss weight for the burial term")
+    parser.add_argument(
+        "--burial-label-smoothing",
+        type=float,
+        default=0.0,
+        help="Label smoothing for the burial cross-entropy",
+    )
+    parser.add_argument(
+        "--use-burial-loss",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Train burial classification against data['burial_bin'].x (builds the head)",
+    )
+    parser.add_argument(
+        "--output-torsion-bins",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Build the torsion-bin classification head on the transformer geometry decoder",
+    )
+    parser.add_argument(
+        "--torsion-bins",
+        type=int,
+        default=12,
+        help="Number of torsion bins (dataset track uses 12)",
+    )
+    parser.add_argument("--torsion-bin-weight", type=float, default=0.1, help="Loss weight for the torsion-bin term")
+    parser.add_argument(
+        "--torsion-bin-label-smoothing",
+        type=float,
+        default=0.0,
+        help="Label smoothing for the torsion-bin cross-entropy",
+    )
+    parser.add_argument(
+        "--use-torsion-bin-loss",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Train torsion-bin classification against data['torsion_bin'].x (builds the head)",
+    )
+    parser.add_argument(
+        "--output-torsion-angle",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Build the CA torsion-angle regression head on the transformer geometry decoder",
+    )
+    parser.add_argument("--torsion-angle-weight", type=float, default=0.1, help="Loss weight for the torsion-angle term")
+    parser.add_argument(
+        "--use-torsion-angle-loss",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Train CA torsion-angle regression from data['coords'].x pseudo-dihedrals (builds the head)",
+    )
+    parser.add_argument(
+        "--output-aa",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Build the CNN-based amino-acid head on the transformer geometry decoder",
+    )
+    parser.add_argument("--aa-num-classes", type=int, default=20, help="Number of amino-acid classes for the CNN AA head")
+    parser.add_argument("--aa-weight", type=float, default=0.1, help="Loss weight for the AA term")
+    parser.add_argument("--aa-label-smoothing", type=float, default=0.0, help="Label smoothing for the AA cross-entropy")
+    parser.add_argument(
+        "--use-aa-loss",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Train AA identity reconstruction from data['AA'].x (builds the CNN head)",
+    )
     parser.add_argument(
         "--use-coarse-ca-loss",
         action=argparse.BooleanOptionalAction,
@@ -2503,10 +2942,27 @@ def build_decoders(latent_dim: int, data_sample, device, use_se3: bool, args, se
         normalize=True,
         residual=False,
         learn_positions=False,
-        output_rt=True,
-        output_ca_steps=True,
-        output_ss=True,
-        output_angles=True,
+        output_rt=getattr(args, "output_rt", True),
+        output_ca_steps=getattr(args, "output_ca_steps", True),
+        output_ss=getattr(args, "output_ss", True),
+        output_angles=getattr(args, "output_angles", True),
+        # Distogram head rides on the transformer encoder output; enabling the
+        # loss flag builds it (decoupled from any contact head).
+        output_edge_logits=bool(getattr(args, "use_distogram_loss", False)),
+        distogram_bins=int(getattr(args, "distogram_bins", 16)),
+        # Burial / torsion heads are opt-in via their output flags; the loss
+        # flags below additionally build them when only the loss is requested.
+        output_burial=bool(getattr(args, "output_burial", False))
+        or bool(getattr(args, "use_burial_loss", False)),
+        burial_bins=int(getattr(args, "burial_bins", 3)),
+        output_torsion_bins=bool(getattr(args, "output_torsion_bins", False))
+        or bool(getattr(args, "use_torsion_bin_loss", False)),
+        torsion_bins=int(getattr(args, "torsion_bins", 12)),
+        output_torsion_angle=bool(getattr(args, "output_torsion_angle", False))
+        or bool(getattr(args, "use_torsion_angle_loss", False)),
+        output_aa=bool(getattr(args, "output_aa", False))
+        or bool(getattr(args, "use_aa_loss", False)),
+        aa_num_classes=int(getattr(args, "aa_num_classes", 20)),
     ).to(device)
 
     se3_decoder = None
@@ -2570,6 +3026,13 @@ def main():
         f"frame_fape={args.use_frame_fape_loss} "
         f"quat_geodesic={args.use_quat_geodesic_loss} "
         f"angle_head={args.use_decoder_angle_loss} "
+        f"distogram={args.use_distogram_loss} "
+        f"burial={args.use_burial_loss} "
+        f"torsion_bin={args.use_torsion_bin_loss} "
+        f"torsion_angle={args.use_torsion_angle_loss} "
+        f"aa={args.use_aa_loss} "
+        f"outputs=(rt={args.output_rt}, ca_steps={args.output_ca_steps}, ss={args.output_ss}, angles={args.output_angles}, "
+        f"burial={args.output_burial}, torsion_bins={args.output_torsion_bins}, torsion_angle={args.output_torsion_angle}, aa={args.output_aa}) "
         f"coarse_ca={args.use_coarse_ca_loss} "
         f"coarse_ca_components=(step={args.use_coarse_ca_step_loss}, bond={args.use_coarse_ca_bond_loss}, pairwise={args.use_coarse_ca_pairwise_loss}) "
         f"coarse_backbone={args.use_coarse_backbone_loss} "
@@ -2627,6 +3090,28 @@ def main():
         use_decoder_angle_loss=args.use_decoder_angle_loss,
         use_plddt_mask=args.use_plddt_mask,
         plddt_threshold=args.plddt_threshold,
+        use_distogram_loss=args.use_distogram_loss,
+        distogram_weight=args.distogram_weight,
+        distogram_bins=args.distogram_bins,
+        distogram_min_bin=args.distogram_min_bin,
+        distogram_max_bin=args.distogram_max_bin,
+        distogram_pairs_per_graph=args.distogram_pairs_per_graph,
+        distogram_min_seq_sep=args.distogram_min_seq_sep,
+        distogram_label_smoothing=args.distogram_label_smoothing,
+        use_burial_loss=args.use_burial_loss,
+        burial_weight=args.burial_weight,
+        burial_bins=args.burial_bins,
+        burial_label_smoothing=args.burial_label_smoothing,
+        use_torsion_bin_loss=args.use_torsion_bin_loss,
+        torsion_bin_weight=args.torsion_bin_weight,
+        torsion_bins=args.torsion_bins,
+        torsion_bin_label_smoothing=args.torsion_bin_label_smoothing,
+        use_torsion_angle_loss=args.use_torsion_angle_loss,
+        torsion_angle_weight=args.torsion_angle_weight,
+        use_aa_loss=args.use_aa_loss,
+        aa_weight=args.aa_weight,
+        aa_num_classes=args.aa_num_classes,
+        aa_label_smoothing=args.aa_label_smoothing,
         use_coarse_ca_loss=args.use_coarse_ca_loss,
         use_coarse_ca_step_loss=args.use_coarse_ca_step_loss,
         use_coarse_ca_bond_loss=args.use_coarse_ca_bond_loss,

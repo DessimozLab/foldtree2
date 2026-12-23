@@ -1317,6 +1317,17 @@ class Transformer_Geometry_Decoder(torch.nn.Module):
 		output_ca_steps=True,
 		output_ss=True,
 		output_angles=True,
+		output_edge_logits=False,
+		distogram_bins=16,
+		distogram_hidden=None,
+		output_burial=False,
+		burial_bins=3,
+		output_torsion_bins=False,
+		torsion_bins=12,
+		output_torsion_angle=False,
+		output_aa=False,
+		aa_num_classes=20,
+		aa_hidden=None,
 		**kwargs
 	):
 		super().__init__()
@@ -1330,6 +1341,28 @@ class Transformer_Geometry_Decoder(torch.nn.Module):
 		self.output_ca_steps = output_ca_steps
 		self.output_ss = output_ss
 		self.output_angles = output_angles
+		# Distogram (pairwise distance-bin) supervision is decoupled from any
+		# contact head: dedicated head on the transformer encoder output, raw
+		# logits for cross-entropy (see `pair_edge_logits`).
+		self.output_edge_logits = bool(output_edge_logits)
+		self.distogram_bins = max(2, int(distogram_bins))
+		self._distogram_hidden = distogram_hidden
+		# Burial (neighbor-count class) and CA torsion supervision heads ride on
+		# the same transformer encoder output. Targets live in the dataset as
+		# 'burial_bin' / 'torsion_bin' tracks (see pdbgraphmk2); the torsion
+		# angle head regresses the CA pseudo-dihedral in radians.
+		self.output_burial = bool(output_burial)
+		self.burial_bins = max(2, int(burial_bins))
+		self.output_torsion_bins = bool(output_torsion_bins)
+		self.torsion_bins = max(2, int(torsion_bins))
+		self.output_torsion_angle = bool(output_torsion_angle)
+		# CNN-based amino-acid head: Conv1d stack over the per-residue encoder
+		# output (sequence order preserved per chain). Emits 'aa' logits
+		# [N, aa_num_classes], consumed by trainer-side AA supervision and by
+		# the SE3 AA-identity conditioning path.
+		self.output_aa = bool(output_aa)
+		self.aa_num_classes = max(2, int(aa_num_classes))
+		self._aa_hidden = aa_hidden
 		
 		input_dim = in_channels['res']
 		if learn_positions:
@@ -1532,6 +1565,138 @@ class Transformer_Geometry_Decoder(torch.nn.Module):
 					nn.Linear(anglesdecoder_hidden[2] if len(anglesdecoder_hidden) > 2 else anglesdecoder_hidden[1], 6)
 				)
 
+		# Distogram head: pairwise distance-bin logits from the transformer
+		# encoder output. Kept separate from any contact head on purpose; the
+		# head emits raw logits because supervision is cross-entropy.
+		if self.output_edge_logits:
+			disto_hidden = self._distogram_hidden
+			if disto_hidden is None:
+				disto_hidden = anglesdecoder_hidden
+			if not isinstance(disto_hidden, list):
+				disto_hidden = [disto_hidden, disto_hidden]
+			disto_hidden = [int(h) for h in disto_hidden[:2]]
+			self.head['edge_logits_mlp'] = nn.Sequential(
+				nn.LayerNorm(2 * d_model, eps=1e-6),
+				nn.Linear(2 * d_model, disto_hidden[0]),
+				nn.GELU(),
+				nn.Linear(disto_hidden[0], disto_hidden[1]),
+				nn.GELU(),
+				nn.Linear(disto_hidden[1], self.distogram_bins)
+			)
+
+		# Burial / torsion heads: per-residue classification and regression on
+		# the transformer encoder output. Hidden sizes mirror the distogram
+		# head (first two entries of anglesdecoder_hidden).
+		burial_torsion_hidden = self._distogram_hidden
+		if burial_torsion_hidden is None:
+			burial_torsion_hidden = anglesdecoder_hidden
+		if not isinstance(burial_torsion_hidden, list):
+			burial_torsion_hidden = [burial_torsion_hidden, burial_torsion_hidden]
+		burial_torsion_hidden = [int(h) for h in burial_torsion_hidden[:2]]
+
+		if self.output_burial:
+			self.head['burial_head'] = nn.Sequential(
+				nn.LayerNorm(d_model, eps=1e-6),
+				nn.Linear(d_model, burial_torsion_hidden[0]),
+				nn.GELU(),
+				nn.Linear(burial_torsion_hidden[0], burial_torsion_hidden[1]),
+				nn.GELU(),
+				nn.Linear(burial_torsion_hidden[1], self.burial_bins)
+			)
+
+		if self.output_torsion_bins:
+			self.head['torsion_bin_head'] = nn.Sequential(
+				nn.LayerNorm(d_model, eps=1e-6),
+				nn.Linear(d_model, burial_torsion_hidden[0]),
+				nn.GELU(),
+				nn.Linear(burial_torsion_hidden[0], burial_torsion_hidden[1]),
+				nn.GELU(),
+				nn.Linear(burial_torsion_hidden[1], self.torsion_bins)
+			)
+
+		if self.output_torsion_angle:
+			self.head['torsion_angle_head'] = nn.Sequential(
+				nn.LayerNorm(d_model, eps=1e-6),
+				nn.Linear(d_model, burial_torsion_hidden[0]),
+				nn.GELU(),
+				nn.Linear(burial_torsion_hidden[0], burial_torsion_hidden[1]),
+				nn.GELU(),
+				nn.Linear(burial_torsion_hidden[1], 1)
+			)
+
+		# CNN-based AA head: Conv1d sequence stack (kernel 3, same convention as
+		# CNN_AA_Decoder.aa_cnn), applied per chain by `aa_logits_from_z`.
+		if self.output_aa:
+			aa_hidden = self._aa_hidden
+			if aa_hidden is None:
+				aa_hidden = anglesdecoder_hidden
+			if not isinstance(aa_hidden, list):
+				aa_hidden = [aa_hidden, aa_hidden]
+			aa_hidden = [int(h) for h in aa_hidden[:2]]
+			self.head['aa_prenorm'] = nn.LayerNorm(d_model, eps=1e-6)
+			self.head['aa_cnn'] = nn.Sequential(
+				nn.Conv1d(d_model, aa_hidden[0], kernel_size=3, padding=1),
+				nn.GELU(),
+				nn.Conv1d(aa_hidden[0], aa_hidden[1], kernel_size=3, padding=1),
+				nn.GELU(),
+				nn.Conv1d(aa_hidden[1], self.aa_num_classes, kernel_size=1)
+			)
+
+	def aa_logits_from_z(self, z, batch=None):
+		"""CNN-based amino-acid logits for per-residue embeddings.
+
+		Args:
+			z: per-residue transformer encoder embeddings, shape [N, d_model].
+			batch: optional per-residue graph index [N]; Conv1d is applied per
+				chain so residues never see neighbors across chain boundaries.
+		Returns:
+			logits, shape [N, aa_num_classes].
+		"""
+		head = self.head['aa_cnn'] if hasattr(self, 'head') and 'aa_cnn' in self.head else None
+		if head is None:
+			raise RuntimeError(
+				'Transformer_Geometry_Decoder has no CNN AA head; '
+				'construct it with output_aa=True.'
+			)
+		if z.ndim != 2 or z.shape[0] < 1:
+			raise ValueError(f'Expected per-residue embeddings [N,D]; got {tuple(z.shape)}')
+		z = self.head['aa_prenorm'](z)
+		if batch is None:
+			x_cnn = z.transpose(0, 1).unsqueeze(0)
+			return head(x_cnn).permute(2, 0, 1).squeeze(1)
+		aa_list = []
+		for i in torch.unique(batch, sorted=True):
+			z_seq = z[batch == i]
+			x_cnn = z_seq.transpose(0, 1).unsqueeze(0)
+			aa_list.append(head(x_cnn).permute(2, 0, 1).squeeze(1))
+		return torch.cat(aa_list, dim=0)
+
+	def pair_edge_logits(self, z, pair_index):
+		"""Symmetrized distogram logits for residue pairs.
+
+		Args:
+			z: per-residue transformer encoder embeddings, shape [N, d_model].
+			pair_index: residue pairs, shape [2, P] with global row indices.
+		Returns:
+			logits, shape [P, distogram_bins]. Distances are symmetric in
+			(i, j), so both pair orderings are scored and averaged.
+		"""
+		head = self.head['edge_logits_mlp'] if hasattr(self, 'head') and 'edge_logits_mlp' in self.head else None
+		if head is None:
+			raise RuntimeError(
+				'Transformer_Geometry_Decoder has no distogram head; '
+				'construct it with output_edge_logits=True.'
+			)
+		if z.ndim != 2 or z.shape[0] < 1:
+			raise ValueError(f'Expected per-residue embeddings [N,D]; got {tuple(z.shape)}')
+		if pair_index.ndim != 2 or pair_index.shape[0] != 2 or pair_index.shape[1] == 0:
+			raise ValueError(f'Expected residue pairs [2,P]; got {tuple(pair_index.shape)}')
+		if int(pair_index.min()) < 0 or int(pair_index.max()) >= int(z.shape[0]):
+			raise ValueError('Pair indices outside the residue range')
+		logits = head(torch.cat([z[pair_index[0]], z[pair_index[1]]], dim=-1))
+		logits = logits + head(torch.cat([z[pair_index[1]], z[pair_index[0]]], dim=-1))
+		return logits / 2
+
 	def forward(self, data, contact_pred_index=None, **kwargs):
 		x = data.x_dict['res']
 		
@@ -1701,7 +1866,32 @@ class Transformer_Geometry_Decoder(torch.nn.Module):
 		if ca_step_pred is not None:
 			ca_step_pred = torch.tanh(ca_step_pred) * 20.0
 		frame_outputs = _frame_outputs_from_rt_pred(rt_pred)
-		
+
+		# Distogram logits for residue pairs, when pairs are supplied and the
+		# decoupled distogram head is enabled.
+		edge_logits = None
+		if contact_pred_index is not None and z_out is not None and 'edge_logits_mlp' in self.head:
+			edge_logits = self.pair_edge_logits(z_out, contact_pred_index)
+
+		# Per-residue burial / torsion outputs from the transformer encoder
+		# output (None when the corresponding head is disabled).
+		burial_logits = None
+		torsion_bin_logits = None
+		torsion_angle_pred = None
+		if z_out is not None:
+			if self.output_burial and 'burial_head' in self.head:
+				burial_logits = self.head['burial_head'](z_out)
+			if self.output_torsion_bins and 'torsion_bin_head' in self.head:
+				torsion_bin_logits = self.head['torsion_bin_head'](z_out)
+			if self.output_torsion_angle and 'torsion_angle_head' in self.head:
+				torsion_angle_pred = self.head['torsion_angle_head'](z_out).squeeze(-1)
+
+		# CNN-based amino-acid logits (None when the head is disabled). Keyed
+		# 'aa' so trainer-side AA-identity consumers pick it up unchanged.
+		aa = None
+		if self.output_aa and z_out is not None and 'aa_cnn' in self.head:
+			aa = self.aa_logits_from_z(z_out, batch)
+
 		return {
 			'quat_pred': frame_outputs['quat_pred'],
 			'quat_unit_pred': frame_outputs['quat_unit_pred'],
@@ -1713,7 +1903,12 @@ class Transformer_Geometry_Decoder(torch.nn.Module):
 			'rt_pred': rt_pred,
 			'ss_pred': ss_pred,
 			'angles': angles,
-			'z': z_out
+			'z': z_out,
+			'edge_logits': edge_logits,
+			'burial_logits': burial_logits,
+			'torsion_bin_logits': torsion_bin_logits,
+			'torsion_angle_pred': torsion_angle_pred,
+			'aa': aa,
 		}
 
 class AttentionPooling(nn.Module):
