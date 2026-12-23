@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Semantic search over the FoldTree2 knowledge vault (vault/).
+# Usage:
+#   scripts/vault-search "query text" [--n 5] [--type knowledge|project|insight|reference]
+#   scripts/vault-search index|rebuild|stats   (pass-through subcommands)
+# Env overrides: OBSIDIAN_VAULT, OBSIDIAN_INDEX_DIR, OBSIDIAN_EMBED_MODEL.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export OBSIDIAN_VAULT="${OBSIDIAN_VAULT:-$ROOT/vault}"
+export OBSIDIAN_INDEX_DIR="${OBSIDIAN_INDEX_DIR:-$ROOT/.second-brain-index}"
+# Keep the HF embedder cache inside the repo (workspace-write sandbox friendly).
+export HF_HOME="${HF_HOME:-$ROOT/.vault-tools/hf-cache}"
+BIN="$ROOT/.vault-tools/sb-venv/bin/second-brain-mcp"
+if [[ ! -x "$BIN" ]]; then
+  echo "second-brain-mcp not installed. Run:" >&2
+  echo "  cd $ROOT/.vault-tools && UV_CACHE_DIR=\$PWD/.uv-cache uv venv sb-venv \\" >&2
+  echo "  UV_CACHE_DIR=\$PWD/.uv-cache uv pip install -p sb-venv/bin/python ./second-brain-mcp" >&2
+  exit 1
+fi
+case "${1:-}" in
+  serve|index|rebuild|stats|search) exec "$BIN" "$@" ;;
+  "") exec "$BIN" ;;
+  *) exec "$BIN" search "$@" ;;
+esac

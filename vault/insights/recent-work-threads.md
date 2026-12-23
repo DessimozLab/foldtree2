@@ -1,6 +1,6 @@
 ---
 type: insight
-verified: 2026-12-17
+verified: 2026-12-23
 confidence: high
 ---
 
@@ -72,3 +72,40 @@ Working tree at verification: modified `.gitignore`, untracked `scripts/vault-se
    strict-alphabet crash). Fixes: makesubmat `--allow-partial-alphabet`,
    eval path fix, k50_40ep spec; recovery orchestrator launched 19:44.
    Full forensics: [[pre-run-queue-results]].
+
+## 2026-12-22 update
+
+1. **AA-weight tuning (T0–T3) + architecture ablation (archA/B/C) complete.**
+   Tuning: AA-first curriculum (T2) won val AA (0.1806); naive `--xweight 1.0`
+   (T1) and frame-off (T3) did not help. Architecture ablation (single-variable,
+   4 epochs): **local CNN AA decoder beats global transformer AA by +7.6 pp**
+   (0.2225 vs 0.1466 with contacts + losses held fixed), refuting the "local
+   info is insufficient for AA" hypothesis; best config is CNN AA +
+   transformer-distogram contacts + distogram-only geometry (0.2344). Details:
+   [[aa-decoder-cnn-vs-transformer]]. New default-off flags: `--aa-task cnn`,
+   `--transformer-contacts`, `--distogram-only-geometry` in
+   `learn_monodecoder.py` + missing-`edge_probs` guard in `recon_loss_diag`
+   (`foldtree2/src/losses/losses.py`). GPU 1 idle after archC; production
+   matrix (4×20 ep) still parked pending AA-direction decision.
+
+## 2026-12-23 update
+
+1. **AA-accuracy recovery: known-good ceiling reproduced.**
+   `runs/aa_recovery_mi025_40ep/` replicates `mk2_mi_w025` (hybrid sequence
+   decoder = transformer backbone + CNN AA head + XSA — *not* the pure
+   `--aa-task cnn` branch; `token_aa_miweight` 0.25, `vqweight` 0.15, 40 ep,
+   batch 8, `ft2_train_half_mk2.h5`): **val AA 83.22%** vs historical
+   83.75% (Δ0.5 pp, single seed, val_seed 7). Trajectory: 39% @ep1 → 78%
+   @ep20 → 81–87% plateau over ep29–40 (peak 86.8% @ep38; the reported
+   83.22% is the best-val-loss checkpoint). Confirms the recent 4-epoch
+   tuning/arch runs (14–23%) measured the undertrained ceiling, not a
+   regression, and that the fork reproduces historical numbers.
+2. **Ops gotchas from the shared-GPU-1 saga** (three days, two OOMs, one
+   script bug): (a) launch scripts must not use `set -u` — conda activate
+   hooks reference unset vars (`ADDR2LINE` in `activate-binutils_linux-64.sh`)
+   and die before python starts; (b) reusable GPU-gated watcher pattern at
+   `runs/aa_recovery_mi025_40ep/watch_gpu_and_launch.sh`: poll nvidia-smi
+   free memory, launch at ≥14 GiB, bounded retry (fail <20 min in = startup
+   OOM from co-tenant ramp → re-wait; ≤3 attempts), never touch GPU 0;
+   (c) co-tenant foldtree2 jobs on GPU 1 oscillate 8–20 GiB — a run that
+   OOMs at ~3 GiB allocated is contention, not config.

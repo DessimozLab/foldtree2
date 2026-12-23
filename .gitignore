@@ -191,3 +191,12 @@ tmp/
 
 # Playwright CLI temp artifacts
 .playwright-cli/
+
+# Agent knowledge vault tooling (re-clonable; see AGENTS.md)
+.vault-tools/
+
+# second-brain-mcp semantic index (regenerable)
+.second-brain-index/
+
+# Serena MCP agent state (per-developer, regenerable)
+.serena/
