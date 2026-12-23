@@ -567,13 +567,29 @@ def recon_loss_diag(
 	disto_loss_neg = torch.tensor(0.0, device=data['res'].x.device)
 	disto_loss_pos = torch.tensor(0.0, device=data['res'].x.device)	
 
-	pos = res[1] if key is None else res[key]
+	# ARCH EXPERIMENT 2026-12-20 default-safe guard: when no decoder emitted
+	# edge_probs (e.g. --transformer-contacts, where geometry_transformer's
+	# distogram head replaces the CNN contact head and emits raw edge_logits
+	# only), the contact-BCE term is not computable -> fall back to 0.0 instead
+	# of raising. The distogram term below (from edge_logits) is still computed.
+	# When edge_probs IS present (every pre-existing caller), this is a no-op.
+	# NOTE: recon_loss_diag_with_regs (~796) would need the same treatment if
+	# ever used without a decoder that emits edge_probs.
+	_edge_probs_missing = False
+	if key is None:
+		pos = res[1]
+	else:
+		pos = res.get(key) if isinstance(res, dict) else res[key]
+		_edge_probs_missing = pos is None
 	
 	# Calculate distance from diagonal for positive edges
 	diag_dist = torch.abs(pos_edge_index[0] - pos_edge_index[1]).float()
 	# Normalize the distance weights to [1, 2] range - far edges get 2x weight
 	# Ensure consistent shapes for multiplication
-	pos_loss = -torch.log(pos + EPS).squeeze()
+	if _edge_probs_missing:
+		pos_loss = torch.zeros((), device=data['res'].x.device)
+	else:
+		pos_loss = -torch.log(pos + EPS).squeeze()
 	
 	if 'edge_logits' in res and res['edge_logits'] is not None:
 		#apply recon loss disto
@@ -592,7 +608,7 @@ def recon_loss_diag(
 			plddt_thresh=plddt_thresh,
 		)
 
-	if plddt == True:
+	if plddt == True and not _edge_probs_missing:
 		# Mask must index the SAME edge set as pos_loss (pos_sup-aligned).
 		c1 = data['plddt'].x[pos_sup[0]].squeeze(1)
 		c2 = data['plddt'].x[pos_sup[1]].squeeze(1)
@@ -620,11 +636,13 @@ def recon_loss_diag(
 		)
 	res = decoder(data, neg_edge_index)
 
-	neg = res[1] if key is None else res[key]
-
-	neg_loss = -torch.log((1 - neg) + EPS).squeeze()
+	if _edge_probs_missing:
+		neg_loss = torch.zeros((), device=data['res'].x.device)
+	else:
+		neg = res[1] if key is None else (res.get(key) if isinstance(res, dict) else res[key])
+		neg_loss = -torch.log((1 - neg) + EPS).squeeze()
 	
-	if plddt == True:
+	if plddt == True and not _edge_probs_missing:
 		c1 = data['plddt'].x[neg_edge_index[0]].squeeze(1)
 		c2 = data['plddt'].x[neg_edge_index[1]].squeeze(1)
 		c1 = c1 > plddt_thresh

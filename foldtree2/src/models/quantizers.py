@@ -104,6 +104,19 @@ def diversity_regularization_soft(q_NK=None, distances=None, tau=1.0, batch=None
     return div
 
 
+def token_aa_mutual_information(q_soft, aa_labels, eps=1e-8):
+    """Plug-in MI I(token; AA) between soft code assignments q_soft [N,K] and
+    residue AA class labels aa_labels [N] (long, 0-based). Differentiable
+    w.r.t. q_soft (encoder-side gradient path). Returns scalar tensor >= 0."""
+    N, K = q_soft.shape
+    A = int(aa_labels.max().item()) + 1
+    onehot = F.one_hot(aa_labels, A).to(q_soft.dtype)          # [N,A]
+    joint = (q_soft.t() @ onehot) / N                          # [K,A]
+    p_k = q_soft.mean(dim=0)                                   # [K]
+    p_a = onehot.mean(dim=0)                                   # [A]
+    indep = p_k.unsqueeze(1) * p_a.unsqueeze(0)                # [K,A]
+    mi = (joint * ((joint + eps).log() - (indep + eps).log())).sum()
+    return mi
 
 
 # Define the regularization functions outside the class
@@ -258,6 +271,7 @@ class VectorQuantizerEMA(nn.Module):
 	_lazy_init_done = False
 	_tau_start_est = None
 	_tau_eff_used = None
+	_last_qsoft = None  # soft assignments of the latest forward (graph-carrying); for encoder-level terms like token<->AA MI
 
 	def __init__(self, num_embeddings, embedding_dim, commitment_cost,
 			decay=0.99, 
@@ -461,6 +475,7 @@ class VectorQuantizerEMA(nn.Module):
 
 		# Soft assignments: q_soft = softmax(-dist/tau)
 		q_soft = F.softmax(-distances / max(tau_eff, eps), dim=-1)  # [N,K]
+		self._last_qsoft = q_soft  # graph-carrying; encoder-side terms (token<->AA MI) need the grad path
 
 		# Compute a stable usage distribution p_soft
 		if batch is not None:

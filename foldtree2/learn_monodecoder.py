@@ -14,6 +14,7 @@ from foldtree2.src.graphs import pdbgraph
 from foldtree2.src.training.training_protocol import held_out_split, load_oma_group_map
 from foldtree2.src.training.grad_guard import guarded_optimizer_step
 from foldtree2.src.models import encoder as ecdr
+from foldtree2.src.models.quantizers import token_aa_mutual_information
 from foldtree2.src.losses.losses import recon_loss_diag, recon_loss_diag_with_regs, aa_reconstruction_loss, angles_reconstruction_loss, ss_reconstruction_loss, UncertaintyWeighting , batch_fape_loss, batch_lddt_loss, batch_delta_loss, quaternion_geodesic_loss, quaternion_angle_loss
 from foldtree2.src.models.mono_decoders import MultiMonoDecoder
 from foldtree2.src.models.d3_recovery import build_d3_modules, compute_d3_recovery_losses, D3Metrics
@@ -79,8 +80,29 @@ def build_notebook_mono_configs(args, converter, hidden_dims, ndim_godnode, ndim
 	geometry_cnn_hidden_size = hidden_dims['geometry_cnn_hidden_size']
 	foldx_hidden_size = hidden_dims['foldx_hidden_size']
 	
-	mono_configs = {
-		'sequence_transformer': {
+	# AA decoder architecture (arch experiment 2026-12-20): --aa-task cnn builds a
+	# PURE CNN_AA_Decoder (task key 'sequence_cnn', no transformer backbone) to test
+	# the k-mer hypothesis: can local convolutions over a receptive-field window
+	# capture AA identity (and hence evolutionary signal) as well as global
+	# transformer context? Default 'transformer' path is byte-identical to before.
+	mono_configs = {}
+	if getattr(args, 'aa_task', 'transformer') == 'cnn':
+		mono_configs['sequence_cnn'] = {
+			'in_channels': {'res': args.embedding_dim},
+			'conv_channels': [aa_decoder_hidden_size, aa_decoder_hidden_size, aa_decoder_hidden_size],
+			'kernel_sizes': [3, 3, 3],
+			'AAdecoder_hidden': [aa_decoder_hidden_size, aa_decoder_hidden_size, aa_decoder_hidden_size],
+			'ssdecoder_hidden': [aa_decoder_hidden_size, aa_decoder_hidden_size, aa_decoder_hidden_size],
+			'concat_positions': False,
+			'dropout': args.sequence_dropout,
+			'normalize': False,
+			'residual': False,
+			'learn_positions': True,
+			'amino_mapper': converter.aaindex,
+			'output_ss': args.sequence_output_ss,
+		}
+	else:
+		mono_configs['sequence_transformer'] = {
 			'in_channels': {'res': args.embedding_dim},
 			'xdim': 20,
 			'concat_positions': False,
@@ -102,19 +124,23 @@ def build_notebook_mono_configs(args, converter, hidden_dims, ndim_godnode, ndim
 			'mhc_sinkhorn_iters': 5,
 			'mhc_temperature': 1.0,
 			'mhc_eps': 1e-6,
-		},
-	}
+		}
 
-	'''
-	mono_configs['geometry_transformer'] = {
+	if args.use_geometry_transformer:
+		# Geometry via the transformer decoder (sibling to the CNN contact head
+		# in geometry_cnn). Backbone/head hidden uses sequence_hidden_size (the
+		# transformer-scale lever; equals --hidden-size by default, matching the
+		# original block's intent). AA identity stays with the CNN sequence
+		# decoder, so the transformer's own aa_cnn head is left off.
+		mono_configs['geometry_transformer'] = {
 			'in_channels': {'res': args.embedding_dim},
 			'concat_positions': False,
-			'hidden_channels': {('res', 'backbone', 'res'): [hidden_size], ('res', 'backbonerev', 'res'): [hidden_size]},
+			'hidden_channels': {('res', 'backbone', 'res'): [sequence_hidden_size], ('res', 'backbonerev', 'res'): [sequence_hidden_size]},
 			'layers': 2,
 			'nheads': 10,
-			'RTdecoder_hidden': [hidden_size, hidden_size, hidden_size],
-			'ssdecoder_hidden': [hidden_size, hidden_size, hidden_size],
-			'anglesdecoder_hidden': [hidden_size, hidden_size, hidden_size],
+			'RTdecoder_hidden': [sequence_hidden_size, sequence_hidden_size, sequence_hidden_size],
+			'ssdecoder_hidden': [sequence_hidden_size, sequence_hidden_size, sequence_hidden_size],
+			'anglesdecoder_hidden': [sequence_hidden_size, sequence_hidden_size, sequence_hidden_size],
 			'dropout': 0.001,
 			'normalize': False,
 			'residual': False,
@@ -123,9 +149,20 @@ def build_notebook_mono_configs(args, converter, hidden_dims, ndim_godnode, ndim
 			'output_ss': args.geometry_output_ss if args.geometry_output_ss is not None else args.output_ss,
 			'output_angles': args.geometry_output_angles if args.geometry_output_angles is not None else args.output_angles,
 		}
-	'''
+		if getattr(args, 'transformer_contacts', False):
+			# ARCH EXPERIMENT 2026-12-20 (--transformer-contacts): the transformer
+			# owns the pairwise contact signal — evolutionary signal lives in
+			# long-range coevolution, which a ~9-residue CNN receptive field cannot
+			# model. 8 bins matches recon_loss_diag's default nbins=8 (what the CNN
+			# contact head used via ncat=8); hidden mirrors anglesdecoder_hidden.
+			mono_configs['geometry_transformer'].update({
+				'output_edge_logits': True,
+				'distogram_bins': 8,
+				'distogram_hidden': [sequence_hidden_size] * 3,
+			})
 
-	mono_configs['geometry_cnn'] = {
+	if not getattr(args, 'transformer_contacts', False):
+		mono_configs['geometry_cnn'] = {
 			'in_channels': {'res': args.embedding_dim, 'godnode4decoder': ndim_godnode, 'foldx': 23, 'fft2r': ndim_fft2r, 'fft2i': ndim_fft2i},
 			'concat_positions': False,
 			'conv_channels': args.geometry_cnn_conv_channels or [geometry_cnn_hidden_size, max(1, geometry_cnn_hidden_size // 2), max(1, geometry_cnn_hidden_size // 3), 3],
@@ -238,6 +275,9 @@ parser.add_argument('--aa-decoder-hidden-size', type=int, default=None,
 					help='Hidden size for sequence_transformer AA decoder MLP (default: falls back to --sequence-hidden-size)')
 parser.add_argument('--aa-decoder-dropout', type=float, default=0.05,
 					help='Dropout used specifically inside the AA decoder head (default: 0.05)')
+parser.add_argument('--aa-task', type=str, default='transformer',
+					choices=['transformer', 'cnn'],
+					help='AA decoder architecture: transformer (default, with optional CNN head via --sequence-use-cnn-decoder) or cnn (PURE CNN_AA_Decoder, no transformer backbone). Tests whether local convolutions over a k-mer-sized receptive field capture AA identity / evolutionary signal as well as global transformer context. Default: transformer.')
 parser.add_argument('--geometry-cnn-hidden-size', type=int, default=None,
 					help='Hidden size for geometry_cnn conv/X decoder channels (default: falls back to --hidden-size)')
 parser.add_argument('--geometry-cnn-dropout', type=float, default=0.01,
@@ -280,6 +320,8 @@ parser.add_argument('--use-geometry-transformer', action=argparse.BooleanOptiona
 					help='Enable the notebook-style geometry_transformer decoder (default: True)')
 parser.add_argument('--use-geometry-cnn', action=argparse.BooleanOptionalAction, default=True,
 					help='Enable the notebook-style geometry_cnn decoder (default: True)')
+parser.add_argument('--transformer-contacts', action='store_true',
+					help='Let the geometry transformer own the pairwise contact signal: adds a distogram head (output_edge_logits, 8 bins) to geometry_transformer and SKIPS building geometry_cnn. Motivation: evolutionary signal lives in long-range coevolution, which a ~9-residue CNN receptive field cannot model. The contact-BCE term then falls back to 0 (recon_loss_diag guard) while the distogram CE remains. Default off.')
 parser.add_argument('--sequence-use-cnn-decoder', action=argparse.BooleanOptionalAction, default=True,
 					help='Use the CNN AA head inside sequence_transformer, matching the notebook (default: True)')
 parser.add_argument('--sequence-output-ss', action=argparse.BooleanOptionalAction, default=False,
@@ -431,6 +473,8 @@ parser.add_argument('--vq-h2-weight', type=float, default=None,
 					help='Second-order entropy rate (H2) weight; None = quantizer default 0 (off)')
 parser.add_argument('--vq-h2-tau', type=float, default=None,
 					help='Temperature for the H2 soft assignment; None = quantizer default 0.1')
+parser.add_argument('--token-aa-miweight', type=float, default=0.0,
+					help='Encoder-level token<->AA mutual-information maximizer weight (0 = off); loss gets -weight * I(token;AA), fixed weight bypassing UW (D3 precedent)')
 
 # VQ anti-collapse options (defaults preserve historical behavior)
 parser.add_argument('--vq-init', type=str, default='uniform_k',
@@ -469,6 +513,8 @@ parser.add_argument('--angles-weight', type=float, default=0.1,
 					help='Weight for angles reconstruction loss (default: 0.1)')
 parser.add_argument('--ss-weight', type=float, default=0.1,
 					help='Weight for secondary structure loss (default: 0.1)')
+parser.add_argument('--distogram-only-geometry', action='store_true',
+					help='Replace frame-geometry supervision (FAPE/lDDT/Delta/angles/SS/quat weights zeroed after config-file merge) with the binned-distance distogram term as the only geometry-retention signal. AA (xweight), distogram (logitweight), VQ (vqweight) and contact-BCE (edgeweight) are untouched; raw per-term losses are still computed+logged where gates allow, so validation logging stays comparable. Default off.')
 parser.add_argument('--use-regularized-recon-loss', action='store_true',
 					help='Use recon_loss_diag_with_regs instead of recon_loss_diag for contact reconstruction')
 parser.add_argument('--min-seq-sep', type=int, default=0,
@@ -546,6 +592,8 @@ parser.add_argument('--use-weight-scheduler', action='store_true',
 					help='Enable per-loss weight scheduling during training')
 parser.add_argument('--loss-warmup-steps', type=int, default=0,
 					help='Warmup steps for per-loss weight scheduling (default: 0)')
+parser.add_argument('--loss-warmup-exempt-x', action='store_true',
+					help='Exempt the AA (x) loss from --loss-warmup-steps warmup so AA sits at full weight from step 0 while the other terms fade in (AA-first curriculum). Default off.')
 parser.add_argument('--loss-schedule-x', type=str, default='linear',
 					choices=['constant', 'linear', 'cosine', 'cosine_restarts', 'polynomial'],
 					help='Schedule for amino-acid reconstruction weight (default: linear)')
@@ -834,6 +882,24 @@ if args.use_weight_scheduler:
 print(f"  Use Regularized Recon Loss: {args.use_regularized_recon_loss}")
 print(f"  Normalize Losses: {args.normalize_losses}")
 
+# ARCH EXPERIMENT 2026-12-20: --distogram-only-geometry — replace frame-geometry
+# supervision (FAPE/lDDT/Delta/angles/SS/quat) with the binned-distance distogram
+# term as the only geometry-retention signal. Zero WEIGHTS only, at the single
+# point after config-file merge where BOTH the AMP and non-AMP training paths
+# derive their locals (below) and read args directly. AA (xweight), distogram
+# (logitweight), VQ (vqweight) and contact-BCE (edgeweight) are deliberately
+# untouched. Raw per-term losses keep being computed and logged wherever their
+# gates allow (validate/quick_validate use `(weight>0 or --*-loss flag)` gates;
+# angles/SS losses are output-gated), so validation logging stays comparable.
+if args.distogram_only_geometry:
+	args.fape_weight = 0.0
+	args.lddt_weight = 0.0
+	args.delta_weight = 0.0
+	args.angles_weight = 0.0
+	args.ss_weight = 0.0
+	args.quat_geo_weight = 0.0
+	args.quat_angle_weight = 0.0
+
 # Loss weights (from args, with defaults matching notebook)
 edgeweight = args.edgeweight
 logitweight = args.logitweight
@@ -867,6 +933,7 @@ print(f"  Logit Weight: {logitweight}")
 print(f"  X Weight: {xweight}")
 print(f"  FFT2 Weight: {fft2weight}")
 print(f"  VQ Weight: {vqweight}")
+print(f"  Token-AA MI weight: {args.token_aa_miweight}")
 print(f"  Angles Weight: {angles_weight}")
 print(f"  SS Weight: {ss_weight}")
 print(f"  FAPE Weight: {fape_weight}")
@@ -909,13 +976,31 @@ struct_dat = pdbgraph.StructureDataset(dataset_path)
 if args.max_residues is not None:
 	max_residues = args.max_residues
 	print(f"Filtering dataset to max_residues={max_residues}")
+	# FIX 2026-12-20: the old loop tested `'res' in sample`, but PyG
+	# HeteroData.__contains__ does NOT check node types — always False, so
+	# n_res fell back to 0 and the filter kept every structure (the
+	# --max-residues cap silently no-opped; long-protein batches then OOM'd
+	# the L² attention). Also: building each graph just to count residues
+	# took ~9 min; h5 shape reads do it in seconds, with a graph-build
+	# fallback (fixed membership test) for non-mk2 layouts.
+	_base = struct_dat.dataset if isinstance(struct_dat, torch.utils.data.Subset) else struct_dat
+	h5 = getattr(_base, 'h5dataset', None)
 	keep_indices = []
-	for i in tqdm.tqdm(range(len(struct_dat)), desc='Filtering structs by residue count', leave=False):
-		sample = struct_dat[i]
-		n_res = sample['res'].x.shape[0] if 'res' in sample else 0
+	for i in tqdm.tqdm(range(len(_base)), desc='Filtering structs by residue count', leave=False):
+		n_res = None
+		if h5 is not None:
+			for grp in ('bondangles', 'coords', 'AA'):
+				try:
+					n_res = h5['structs'][_base.structlist[i]]['node'][grp]['x'].shape[0]
+					break
+				except (KeyError, TypeError):
+					continue
+		if n_res is None:
+			sample = _base[i]
+			n_res = sample['res'].x.shape[0] if 'res' in sample.node_types else 0
 		if n_res <= max_residues:
 			keep_indices.append(i)
-	print(f"Kept {len(keep_indices)} / {len(struct_dat)} structures after max_residues filter")
+	print(f"Kept {len(keep_indices)} / {len(_base)} structures after max_residues filter")
 	struct_dat = torch.utils.data.Subset(struct_dat, keep_indices)
 
 # Match the notebook split without changing the model initialization RNG seed.
@@ -957,6 +1042,10 @@ if args.device:
 	device = torch.device(args.device)
 else:
 	device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+# torch.cuda.set_device (and pin-memory thread context) need an explicit
+# index; a bare 'cuda' would raise ValueError there.
+if device.type == 'cuda' and device.index is None and torch.cuda.is_available():
+	device = torch.device('cuda', torch.cuda.current_device())
 print(f"Using device: {device}")
 
 # Throughput fixes 2026-12-17 (bottleneck audit: cuda:1 util oscillated
@@ -1902,13 +1991,18 @@ for epoch in range(args.epochs):
 	total_family_loss = 0
 	total_family_batches = 0
 	total_family_pairs_same = 0
+	total_token_aa_mi = 0.0
+	total_token_aa_mi_batches = 0
 	d3_metrics.reset()  # D3: per-epoch accumulator reset
 	total_family_pairs_diff = 0
 
 	for batch_idx, data in enumerate(tqdm.tqdm(train_loader, desc=f"Epoch {epoch+1}/{args.epochs}")):
-		data = data.to(device)
-
 		# Skip unstable batches early if any input node features contain NaN/Inf.
+		# PERF 2026-12-20: run the guard on CPU BEFORE data.to(device). The
+		# GPU-side check (~15 node types x isnan/isinf, each an implicit .item()
+		# through the Python `if`) forced ~30 GPU->CPU syncs per step, draining
+		# the kernel queue every batch and serializing CPU/GPU (sawtooth GPU
+		# util). CPU isnan on these small tensors is ~microseconds, sync-free.
 		bad_batch = False
 		for node_type in getattr(data, 'node_types', []):
 			node_x = getattr(data[node_type], 'x', None)
@@ -1919,6 +2013,7 @@ for epoch in range(args.epochs):
 			print(f"Skipping batch {batch_idx}: input contains NaN/Inf")
 			optimizer.zero_grad(set_to_none=True)
 			continue
+		data = data.to(device)
 		
 		# Forward pass with autocast for mixed precision
 		if args.mixed_precision:
@@ -2067,7 +2162,7 @@ for epoch in range(args.epochs):
 						active_losses.append(12)  # P2-3 = 13th UW slot
 
 				if args.use_weight_scheduler:
-					x_scale = loss_weight_scheduler(global_step, total_steps, schedule_type=args.loss_schedule_x, warmup_steps=loss_warmup_steps)
+					x_scale = loss_weight_scheduler(global_step, total_steps, schedule_type=args.loss_schedule_x, warmup_steps=(0 if args.loss_warmup_exempt_x else loss_warmup_steps))
 					logit_scale = loss_weight_scheduler(global_step, total_steps, schedule_type=args.loss_schedule_logit, warmup_steps=loss_warmup_steps)
 					edge_scale = loss_weight_scheduler(global_step, total_steps, schedule_type=args.loss_schedule_edge, warmup_steps=loss_warmup_steps, num_cycles=args.loss_cycles_edge)
 					vq_scale = loss_weight_scheduler(global_step, total_steps, schedule_type=args.loss_schedule_vq, warmup_steps=loss_warmup_steps, num_cycles=args.loss_cycles_vq)
@@ -2256,7 +2351,7 @@ for epoch in range(args.epochs):
 					active_losses.append(12)  # P2-3 = 13th UW slot
 
 			if args.use_weight_scheduler:
-				x_scale = loss_weight_scheduler(global_step, total_steps, schedule_type=args.loss_schedule_x, warmup_steps=loss_warmup_steps)
+				x_scale = loss_weight_scheduler(global_step, total_steps, schedule_type=args.loss_schedule_x, warmup_steps=(0 if args.loss_warmup_exempt_x else loss_warmup_steps))
 				logit_scale = loss_weight_scheduler(global_step, total_steps, schedule_type=args.loss_schedule_logit, warmup_steps=loss_warmup_steps)
 				edge_scale = loss_weight_scheduler(global_step, total_steps, schedule_type=args.loss_schedule_edge, warmup_steps=loss_warmup_steps, num_cycles=args.loss_cycles_edge)
 				vq_scale = loss_weight_scheduler(global_step, total_steps, schedule_type=args.loss_schedule_vq, warmup_steps=loss_warmup_steps, num_cycles=args.loss_cycles_vq)
@@ -2312,6 +2407,16 @@ for epoch in range(args.epochs):
 			loss = loss + (sidechain_loss + bond_loss) / args.gradient_accumulation_steps
 			d3_metrics.update(d3_diag, float(bond_loss.item()) if d3_diag['bond_active'] else 0.0)
 
+		# MI arm: maximize I(token; AA) at the encoder (fixed weight, bypasses UW
+		# by design; grad-accum scaled to match the main loss — D3 precedent above).
+		_mi_value = None
+		if args.token_aa_miweight > 0 and 'AA' in data.node_types:
+			_qsoft = getattr(getattr(encoder, 'module', encoder).vector_quantizer, '_last_qsoft', None)
+			if _qsoft is not None:
+				token_aa_mi = token_aa_mutual_information(_qsoft, data['AA'].x.argmax(dim=1))
+				loss = loss - args.token_aa_miweight * token_aa_mi / args.gradient_accumulation_steps
+				_mi_value = float(token_aa_mi.item())
+
 		if not torch.isfinite(loss):
 			print(f"Skipping batch {batch_idx}: loss is non-finite")
 			optimizer.zero_grad(set_to_none=True)
@@ -2322,6 +2427,10 @@ for epoch in range(args.epochs):
 		total_family_batches += 1
 		total_family_pairs_same += family_diag.get('n_same_pairs', 0)
 		total_family_pairs_diff += family_diag.get('n_diff_pairs', 0)
+		# MI arm metrics (0 when the flag is off or no AA nodes)
+		if _mi_value is not None:
+			total_token_aa_mi += _mi_value
+			total_token_aa_mi_batches += 1
 
 		# Backward pass with gradient scaling
 		if args.mixed_precision and use_scaler:
@@ -2352,18 +2461,24 @@ for epoch in range(args.epochs):
 		
 
 		# Accumulate losses (unscaled for reporting)
-		total_loss_x += float(xloss.item())
-		total_logit_loss += float(distoloss.item())
-		total_loss_edge += float(edgeloss.item())
-		total_loss_fft2 += float(fft2loss.item())
-		total_angles_loss += float(angles_loss.item())
-		total_vq += float(vqloss.item()) if isinstance(vqloss, torch.Tensor) else float(vqloss)
-		total_ss_loss += float(ss_loss.item())
-		total_lddt_loss += float(lddt_loss.item())
-		total_fape_loss += float(fape_loss.item())
-		total_delta_loss += float(delta_loss.item())
-		total_quat_geo_loss += float(quat_geo_loss.item())
-		total_quat_angle_loss += float(quat_angle_loss_val.item())
+		# PERF 2026-12-20: accumulate detached GPU scalars instead of
+		# float(x.item()) per loss. The old pattern drained the CUDA stream
+		# ~13x/step (the first .item() blocked until the whole backward
+		# finished), killing CPU run-ahead and idling the GPU between steps.
+		# All twelve are always 0-dim device tensors (each loss var inits to
+		# torch.tensor(0.0, device=device)); itemize once at epoch end.
+		total_loss_x += xloss.detach()
+		total_logit_loss += distoloss.detach()
+		total_loss_edge += edgeloss.detach()
+		total_loss_fft2 += fft2loss.detach()
+		total_angles_loss += angles_loss.detach()
+		total_vq += vqloss.detach() if isinstance(vqloss, torch.Tensor) else vqloss
+		total_ss_loss += ss_loss.detach()
+		total_lddt_loss += lddt_loss.detach()
+		total_fape_loss += fape_loss.detach()
+		total_delta_loss += delta_loss.detach()
+		total_quat_geo_loss += quat_geo_loss.detach()
+		total_quat_angle_loss += quat_angle_loss_val.detach()
 	
 	# Clean up any remaining gradients at epoch end
 	if len(train_loader) % args.gradient_accumulation_steps != 0:
@@ -2385,6 +2500,7 @@ for epoch in range(args.epochs):
 	denominator = len(train_loader)  # report total loss if not normalizing, otherwise report average loss
 	# P2-3: family-aware code loss average (constant 0.0 when the flag is off)
 	avg_family_loss = total_family_loss / max(total_family_batches, 1)
+	avg_token_aa_mi = total_token_aa_mi / max(total_token_aa_mi_batches, 1)
 
 	# Calculate average losses
 	avg_loss_x = total_loss_x / denominator
@@ -2464,6 +2580,8 @@ for epoch in range(args.epochs):
 	writer.add_scalar('Train/SS_Loss', avg_ss_loss, epoch)
 	writer.add_scalar('Train/Logit_Loss', avg_logit_loss, epoch)
 	writer.add_scalar('Train/Total_Loss', avg_total_loss, epoch)
+	if args.token_aa_miweight > 0:
+		writer.add_scalar('Train/Token_AA_MI', avg_token_aa_mi, epoch)
 	if args.sidechain_recovery or args.bond_channel_recovery:
 		for _d3k, _d3v in d3_metrics.averages().items():
 			writer.add_scalar('Train/' + _d3k.replace('/', '_'), float(_d3v), epoch)
@@ -2516,7 +2634,8 @@ for epoch in range(args.epochs):
 												'vq_anneal_steps': args.vq_anneal_steps,
 												'vq_anneal_tau_start': args.vq_anneal_tau_start,
 												'vq_cosine': args.vq_cosine,
-												'vq_rotation_renorm': args.vq_rotation_renorm}},
+												'vq_rotation_renorm': args.vq_rotation_renorm,
+												'token_aa_miweight': args.token_aa_miweight}},
 								_f_diag, indent=2)
 	except Exception as _diag_err:
 		print(f"[VQ diag] failed (non-fatal): {_diag_err}")
@@ -2693,6 +2812,7 @@ if args.metrics_output:
 			'sequence_hidden_size': int(resolved_sequence_hidden_size),
 			'aa_decoder_hidden_size': int(resolved_aa_decoder_hidden_size),
 			'geometry_cnn_hidden_size': int(resolved_geometry_cnn_hidden_size),
+			'token_aa_miweight': float(args.token_aa_miweight),
 		},
 	}
 	metrics_dir = os.path.dirname(args.metrics_output)
