@@ -631,6 +631,7 @@ def stage_check():
 # ---------------------------------------------------------------- main
 
 def main():
+    global OUT, N_REQUESTED
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--stage', default='all',
@@ -638,7 +639,14 @@ def main():
     parser.add_argument('--workers', type=int, default=6)
     parser.add_argument('--limit', type=int, default=0, help='debug: first N families only')
     parser.add_argument('--families', default='', help='debug: comma list of family ids')
+    parser.add_argument('--out', default=str(OUT),
+                        help='output dir for caches/plan/report (default: local_cohort)')
+    parser.add_argument('--n-requested', type=int, default=N_REQUESTED,
+                        help='families to select into the plan; a value >= n_eligible selects all')
     args = parser.parse_args()
+    out_path = Path(args.out)
+    OUT = out_path if out_path.is_absolute() else REPO / out_path
+    N_REQUESTED = args.n_requested
     if args.workers < 1:
         parser.error('--workers must be >= 1')
     OUT.mkdir(parents=True, exist_ok=True)

@@ -14,6 +14,8 @@ Navigation hub for the FoldTree2 vault (conventions: [[vault-conventions]]).
 - [[training-overview]] — monodecoder training entry points and configs.
 - [[optuna-alphabet-search]] — alphabet/HPO search: objective, search
   space, stratified CATH+OMA eval cohort.
+- [[tcs-dialin-optuna]] — TCS-maximizing study: seeded TPE on the 480-fam
+  OMA cohort, K × MI-weight evidence space, watcher-gated launch.
 
 ## knowledge/
 

@@ -1,6 +1,6 @@
 ---
 type: insight
-verified: 2026-12-23
+verified: 2026-12-24
 confidence: high
 ---
 
@@ -109,3 +109,18 @@ Working tree at verification: modified `.gitignore`, untracked `scripts/vault-se
    OOM from co-tenant ramp → re-wait; ≤3 attempts), never touch GPU 0;
    (c) co-tenant foldtree2 jobs on GPU 1 oscillate 8–20 GiB — a run that
    OOMs at ~3 GiB allocated is contention, not config.
+
+## 2026-12-24 update
+
+1. **Dial-in chain verdicts so far.** `pure_cnn_mi025_40ep`: val AA
+   63.86% (7 h) vs hybrid 83.22% — the 4-epoch CNN advantage
+   ([[aa-decoder-cnn-vs-transformer]]) does NOT survive at 40 ep; hybrid
+   (transformer backbone + CNN AA head + XSA) is the pinned study
+   architecture. `hybrid_seed1_mi025_40ep` FAILED at 5 h: co-tenant ramp
+   squeezed GPU memory mid-run (contention, not config) — requeue
+   candidate for the variance bound. mi 0.15/0.2/0.3 arms gated on GPU 1.
+2. **TCS dial-in study built + armed** (user-approved 2026-12-24):
+   [[tcs-dialin-optuna]] — seeded TPE over the K × MI evidence, 480-fam
+   OMA cohort (plan built + schema-checked), 40 ep + full eval per trial,
+   watcher `runs/optuna_tcs_dialin/start_after_chain.sh` launches after
+   the chain marker (smoke-gated, controller detached).
